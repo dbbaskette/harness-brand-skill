@@ -39,6 +39,16 @@ const written = (link, target) => (inside(link) && inside(target) ? relative(dir
 /** Whether a link leads into this installation: `current`, or a version folder an update removed. */
 const ours = (link) => { const says = linkOf(link); return says !== null && SHARED !== null && [SHARED, sharedRoot()].some((shared) => leads(link, says, shared).to !== 'elsewhere'); };
 
+const PLAIN_LAUNCH = /(?<![\w/.-])python3 scripts\/brand\.py/g;
+/** A brand's shortcut SKILL.md as written into the shortcut: its `python3 scripts/brand.py` commands name the
+ *  rebranding runtime's own interpreter at the stable address instead, so they run where no python3 is on PATH
+ *  (brand.py execs that interpreter anyway). Text without that command is returned unchanged; applying it again
+ *  changes nothing. The verified snapshot itself is never edited. */
+export function shortcutSkill(text, root = ROOT) {
+  const interpreter = join(root, 'rebrand', '.venv', 'bin', 'python3');
+  return String(text).replace(PLAIN_LAUNCH, () => `"${interpreter}" scripts/brand.py`);
+}
+
 export function installShortcuts(names, { replace = false } = {}) {
   // Read only verified snapshot metadata; profiles cannot supply executable launcher code.
   const planned = [];
@@ -63,7 +73,7 @@ export function installShortcuts(names, { replace = false } = {}) {
   for (const { brand, info, entry, alias, links } of planned) {
     mkdirSync(join(alias, 'scripts'), { recursive: true });
     writeFileSync(join(alias, '.harness-brand-shortcut.json'), JSON.stringify({ owner: 'harness-brand', skill: entry.skill, brand }));
-    writeFileSync(join(alias, 'SKILL.md'), readFileSync(join(info.snapshot, 'references', 'SKILL.md')));
+    writeFileSync(join(alias, 'SKILL.md'), shortcutSkill(readFileSync(join(info.snapshot, 'references', 'SKILL.md'), 'utf8')));
     writeFileSync(join(alias, 'scripts', 'brand.py'), `#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\nroot=Path(__file__).resolve().parents[3]\nif '--brand' in sys.argv or any(a.startswith('--brand=') for a in sys.argv):sys.exit('This shortcut fixes its brand; use Harness Brand directly to choose another.')\nentry=root/'rebrand/scripts/brand.py'\npython=root/'rebrand/.venv/bin/python3'\nos.execv(str(python),[str(python),str(entry),'--brand',${JSON.stringify(brand)},*sys.argv[1:]])\n`);
     mkdirSync(join(alias, 'references'), { recursive: true });
     const within = [[join(alias, '.venv'), join(WORKER, '.venv')],
