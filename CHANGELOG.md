@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.2
+
+Branding keeps working on a Mac whose only Node and Python are the Harness Slides bundle's.
+
+- Brand shortcuts launch `brand.py` with the rebranding runtime's own interpreter,
+  `"…/Harness Brand/current/rebrand/.venv/bin/python3" scripts/brand.py`, instead of a
+  `python3` on PATH. `rebrand setup` rewrites the `python3 scripts/brand.py` commands as it
+  writes each shortcut's SKILL.md; the verified brand snapshot is not changed, and text
+  without that command is written as it is.
+- `rebrand setup` also accepts the Harness Slides bundle's Python
+  (`~/Library/Application Support/Harness Slides Bundle/bin/python3`) when no other Python
+  3.11+ is found. The candidates before it are unchanged.
+- SKILL.md says to run Harness Brand with the bundle's `node` when `node` is not on PATH
+  and the Harness Slides bundle is installed.
+
 ## 1.4.0
 
 Nothing is tied to one installed version, and everything comes from `main`.

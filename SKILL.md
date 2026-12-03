@@ -15,6 +15,9 @@ Run every command from this skill's folder:
 node scripts/harness-brand.mjs <command> [options]
 ```
 
+If `node` is not on PATH and the Harness Slides bundle is installed, run the same command with
+`"$HOME/Library/Application Support/Harness Slides Bundle/bin/node"` in place of `node`.
+
 The commands and paths Harness Brand prints (in `guidance`, in an exported contract, in
 `doctor`) name its installed address, `…/Harness Brand/current`, which stays the same
 across updates and always runs the installed code. Use them as given: do not resolve that
