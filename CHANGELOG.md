@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0
+
+Less to read per task, clearer errors and a smaller install.
+
+- Rebranding a slide deck loads about 30% less guidance: the document-template half of
+  `references/rebranding.md` moved to the new `references/document-templates.md`, which
+  SKILL.md and the brand shortcuts link for Docs and white papers.
+- The branded-deck steps are stated once, in `references/harness-slides.md`; SKILL.md and
+  the guidance checkpoints point there. `guidance start` still returns `brand.checkpoints`.
+- Errors from `contract`, `look` and `guidance` say what went wrong and what to do next.
+- Installs and release zips leave out `docs/superpowers/`, a working plan.
+- 13 exports that nothing imports are gone, and the skill description is shorter.
+- lxml 6.2.1 for the rebranding runtime.
+
 ## 1.5.2
 
 Branding keeps working on a Mac whose only Node and Python are the Harness Slides bundle's.
