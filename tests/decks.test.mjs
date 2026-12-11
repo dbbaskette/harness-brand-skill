@@ -81,6 +81,23 @@ test('guidance answers the probe, starts with the brand block and refuses an unk
   assert.match(run(env, 'guidance', 'start', '--skill', 'slides', '--project', project, '--brand', 'nosuch').stderr, /Unknown brand: nosuch/);
 });
 
+test('look refusals name what was wrong and what to give instead', () => {
+  const { brands } = makeBrands();
+  const env = { HARNESS_BRAND_DATA: brands };
+  const cases = [
+    [['look', 'pick'], /^Choose look samples, look choose or look status\. Usage: harness-brand look samples --brand B .* \| look status --samples DIR$/],
+    [['look', 'samples', '--brand', 'example', '--outline', 'outline.json'], /^look samples needs --output NEW_DIR \(a new folder for the samples\)\. Usage: harness-brand look samples /],
+    [['look', 'samples', '--brand', 'example'], /^look samples needs --outline outline\.json \(the approved outline\) and --output NEW_DIR /],
+    [['look', 'samples', '--brand', 'example', '--outline', 'o.json', '--output', 'out', '--icons', 'some'], /^--icons some is not a choice: give --icons auto \(icons from the brand's library\) or --icons none\.$/],
+    [['look', 'samples', '--brand', 'example', '--outline', 'o.json', '--output', 'out', '--preview', 'pdf'], /^--preview pdf is not a choice: give --preview google or --preview local, or leave it out to draw native decks without previews\.$/],
+  ];
+  for (const [args, expected] of cases) {
+    const done = run(env, ...args);
+    assert.equal(done.status, 1, args.join(' '));
+    assert.match(done.stderr.trim(), expected);
+  }
+});
+
 test('look answers the probe, and choose records the person\'s words once, refusing a changed outline in that word alone', () => {
   const { brands } = makeBrands();
   const env = { HARNESS_BRAND_DATA: brands };

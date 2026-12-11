@@ -29,7 +29,7 @@ export function readLibrary(archive) {
 }
 
 /** A glyph library's icons; a picture library is refused, since only glyphs are drawn as native geometry. */
-export function readGlyphs(archive) {
+function readGlyphs(archive) {
   const read = readLibrary(archive);
   if (read.library.kind !== 'glyph') throw new Error(`The icon library ${read.library.id} holds pictures; only glyph icons are drawn as native geometry.`);
   return read;
@@ -140,7 +140,7 @@ export function buildIconDeck(archive, { disc = '#005C8A' } = {}) {
 
 /** The folder icon decks are kept in: ~/Library/Caches/harness-brand on a Mac, else
  *  $XDG_CACHE_HOME/harness-brand (or ~/.cache/harness-brand). */
-export function cacheFolder({ environment = process.env, home = homedir(), platform = process.platform } = {}) {
+function cacheFolder({ environment = process.env, home = homedir(), platform = process.platform } = {}) {
   if (environment.HARNESS_BRAND_CACHE) return environment.HARNESS_BRAND_CACHE;
   if (platform === 'darwin') return join(home, 'Library', 'Caches', 'harness-brand');
   return join(environment.XDG_CACHE_HOME || join(home, '.cache'), 'harness-brand');

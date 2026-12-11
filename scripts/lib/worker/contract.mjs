@@ -48,7 +48,8 @@ function deckOf(directions, variant, brandId, tints, brands, icons) {
 
 /** The contract for a chosen pack ({id, pack, brand, variant} from choose()). */
 export async function buildContract(chosen, { medium = 'slides', delivery = 'reading', voiceProfile } = {}) {
-  if (!['slides', 'blog'].includes(medium) || !['live', 'reading'].includes(delivery)) throw new Error('Choose medium slides|blog and delivery live|reading');
+  if (!['slides', 'blog'].includes(medium)) throw new Error(`There is no ${medium} contract: choose --medium slides or --medium blog.`);
+  if (!['live', 'reading'].includes(delivery)) throw new Error(`${delivery} is not a delivery: choose --delivery live (a talk) or --delivery reading (a handout).`);
   const { pack, brand, variant } = chosen;
   const settings = brand.variants[variant];
   if (medium === 'slides' && !settings.slides) throw new Error(`The ${brand.name} brand has no slides: its ${variant} variant has no template.`);
@@ -140,7 +141,7 @@ function deckGuidance(deck, contract) {
 }
 
 /** DESIGN.md and VOICE.md for a contract. */
-export function contractViews(c) {
+function contractViews(c) {
   const d = c.design;
   const s = d.slides;
   const slides = s ? `Canvas and safe boxes (points): ${JSON.stringify({ canvas: s.canvas, title: s.titleBox, content: s.contentBox, reservedBottom: s.reservedBottom })}.\n\n`
@@ -166,7 +167,7 @@ export function contractViews(c) {
 }
 
 /** deck-direction.json: the machine-readable look for callers. */
-export function deckDirectionFile(c) {
+function deckDirectionFile(c) {
   const deck = c.design.slides?.deck;
   if (!deck) return null;
   const { directions, ...chosen } = deck;

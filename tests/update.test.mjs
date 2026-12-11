@@ -257,6 +257,8 @@ test('work saved under one installed version carries on under the next, with the
     const alias = join(current, 'brand-skills', 'example-brand');
     assert.equal(readlinkSync(join(alias, '.venv')), join('..', '..', 'rebrand', '.venv'), 'links inside the release are relative');
     assert.equal(readlinkSync(join(alias, 'references', 'rebranding.md')), join('..', '..', '..', 'references', 'rebranding.md'));
+    assert.equal(readlinkSync(join(alias, 'references', 'document-templates.md')), join('..', '..', '..', 'references', 'document-templates.md'));
+    assert.ok(existsSync(join(alias, 'references', 'document-templates.md')), 'the link from rebranding.md resolves inside the shortcut');
     assert.ok(!readlinkSync(join(alias, 'references', 'brand')).startsWith('/'));
     assert.equal(readFileSync(join(home, '.claude/skills/example-brand/references/brand/workflow.md'), 'utf8'), 'workflow');
     const status = run(cli, 'rebrand', 'status', '--brand', 'example');

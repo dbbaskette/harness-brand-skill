@@ -65,14 +65,12 @@ meaning; never emoji or drawn substitutes.
 
 ## Checkpoints
 
-- **Draft approval** is the content checkpoint: the draft is reviewed as a whole, and the
-  person's words go into the outline's `approval`.
-- **The look** is chosen from rendered samples.
-- **Final acceptance** follows the brand audit and review of the rendered native deck.
-
-A studio may host these checkpoints in its own interface; none is skipped. A recreation
-has the one checkpoint its own section names in place of the first two. Per-slide
-design helpers are for an explicit slide-by-slide walkthrough only.
+Draft approval (step 1, with the person's words in the outline's `approval`), the look
+(step 2, chosen from rendered samples) and final acceptance (of the rendered native deck,
+after step 4) are the checkpoints. A studio may host them in its own interface; none is
+skipped. A recreation has the one checkpoint its own section names in place of the first
+two. Per-slide design helpers are for an explicit slide-by-slide walkthrough or a studio
+design session only.
 
 ## Previews
 

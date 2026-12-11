@@ -72,11 +72,11 @@ function iconFor(words, brands, libraries) {
 }
 
 /** What a fallback attempt removed: the key only if there was one, icons only if any were placed. */
-export const droppedFor = (attempt, { key, icons, relation }) => [...(attempt >= 1 && key ? ['key'] : []), ...(attempt >= 2 && icons ? ['icons'] : []),
+const droppedFor = (attempt, { key, icons, relation }) => [...(attempt >= 1 && key ? ['key'] : []), ...(attempt >= 2 && icons ? ['icons'] : []),
   ...(attempt >= 3 && relation !== 'parallel' ? ['relation'] : [])];
 
 /** One sample composition: the slide's real title, points and caveat, drawn in one direction. */
-export function sampleComposition(slide, entry, colors, { icons = null, legend = true, relation, stripOnly = [] } = {}) {
+function sampleComposition(slide, entry, colors, { icons = null, legend = true, relation, stripOnly = [] } = {}) {
   const d = entry.direction;
   const points = (slide.points ?? []).slice(0, 6);
   const focalIndex = points.findIndex((p) => slide.focal && lower(p.label) === lower(slide.focal));
@@ -130,7 +130,7 @@ async function isPng(path) {
 }
 
 /** The image a person saw for a sample: only a Harness Slides preview of that sample's own build counts. */
-export async function sampleImage(sample) {
+async function sampleImage(sample) {
   const folder = join(dirname(sample.pptx), 'preview');
   const preview = await readFile(join(folder, 'preview.json'), 'utf8').then(JSON.parse, () => null);
   if (!preview?.buildBinding || typeof preview.slides?.[0]?.image !== 'string') return null;
@@ -142,9 +142,12 @@ export async function sampleImage(sample) {
 
 /** Draw one outline slide in each of the brand's directions into `output`, a new folder. */
 export async function lookSamples(chosen, { delivery, outline, output, slide: slideId, preview, icons = 'auto' }) {
-  if (!outline || !output) throw new Error('Use look samples --brand BRAND --outline outline.json --output NEW_DIR');
-  if (!['auto', 'none'].includes(icons)) throw new Error('Choose --icons auto|none');
-  if (preview && !['local', 'google'].includes(preview)) throw new Error('Choose --preview local|google, or leave it out for native decks only');
+  if (!outline || !output) {
+    const missing = [!outline && '--outline outline.json (the approved outline)', !output && '--output NEW_DIR (a new folder for the samples)'].filter(Boolean);
+    throw new Error(`look samples needs ${missing.join(' and ')}. Usage: harness-brand look samples --brand B --outline outline.json --output NEW_DIR [--preview google|local]`);
+  }
+  if (!['auto', 'none'].includes(icons)) throw new Error(`--icons ${icons} is not a choice: give --icons auto (icons from the brand's library) or --icons none.`);
+  if (preview && !['local', 'google'].includes(preview)) throw new Error(`--preview ${preview} is not a choice: give --preview google or --preview local, or leave it out to draw native decks without previews.`);
   output = resolve(output);
   const outlineBytes = await readFile(outline);
   const plan = normalised(JSON.parse(outlineBytes));

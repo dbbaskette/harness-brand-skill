@@ -9,6 +9,7 @@ import { restoreDeck } from './lib/worker/icons.mjs';
 import { slidesModule } from './lib/worker/slides.mjs';
 
 const OPTIONS = { export: ['brand', 'variant', 'medium', 'delivery', 'voice-profile', 'output'], check: ['file'] };
+const USAGE = 'Usage: harness-brand contract export --brand B [--variant V] --medium slides|blog [--delivery live|reading] [--voice-profile FILE] --output NEW_DIR, or harness-brand contract check --file brand-contract.json.';
 
 const strings = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []);
 
@@ -29,14 +30,15 @@ export async function main(args) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, strict: false,
     options: Object.fromEntries([...OPTIONS.export, ...OPTIONS.check].map((key) => [key, { type: 'string' }])) });
   const action = positionals[0];
-  if (!OPTIONS[action]) throw new Error('Use contract export|check');
+  if (!OPTIONS[action]) throw new Error(`Choose contract export or contract check. ${USAGE}`);
   const bare = Object.entries(values).find(([key, value]) => OPTIONS[action].includes(key) && typeof value !== 'string');
   if (bare) throw new Error(`Give a value for --${bare[0]}.`);
-  if (Object.keys(values).some((key) => !OPTIONS[action].includes(key))) throw new Error('Unsupported contract option');
-  if (positionals.length !== 1) throw new Error('Use contract export|check');
+  const unknown = Object.keys(values).filter((key) => !OPTIONS[action].includes(key));
+  if (unknown.length) throw new Error(`contract ${action} does not take --${unknown.join(', --')}; it takes --${OPTIONS[action].join(', --')}.`);
+  if (positionals.length !== 1) throw new Error(`contract ${action} takes no other words: ${positionals.slice(1).join(' ')}. ${USAGE}`);
   let result;
   if (action === 'export') {
-    if (!values.output) throw new Error('Choose a new output directory');
+    if (!values.output) throw new Error('Give --output NEW_DIR, a folder that does not exist yet: the contract is written into it.');
     const chosen = choose(dataFolder(), values.brand, values.variant);
     result = await exportContract(chosen, { medium: values.medium ?? 'slides', delivery: values.delivery ?? 'reading',
       voiceProfile: values['voice-profile'], output: values.output });

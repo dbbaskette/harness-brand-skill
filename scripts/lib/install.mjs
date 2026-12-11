@@ -15,6 +15,14 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 /** What a release holds and an install copies: everything but tests and the old apply-brand skill. */
 export const SHIPPED = ['SKILL.md', 'README.md', 'CHANGELOG.md', 'package.json', 'scripts', 'references', 'docs', 'rebrand'];
 
+/** Whether a path inside the checkout, such as docs/brand-pack-format.md, belongs in a release: not
+ *  a runtime, a run, tests, or the working plans under docs/superpowers/, which no command reads. */
+export function shipped(path) {
+  const parts = path.split(/[\\/]/);
+  return !parts.some((part) => ['.venv', '.state', '__pycache__', 'runs', 'tests'].includes(part))
+    && !(parts[0] === 'docs' && parts[1] === 'superpowers');
+}
+
 /** The shared place releases are kept, for this home. */
 export function sharedRoot({ home = homedir(), platform = process.platform } = {}) {
   return platform === 'darwin' ? join(home, 'Library', 'Application Support', 'Harness Brand') : join(home, '.local', 'share', 'harness-brand');
@@ -201,7 +209,7 @@ export function install(source, { replace = false, data, replaceData = false, lo
   mkdirSync(versions, { recursive: true });
   try {
     mkdirSync(staging);
-    for (const name of SHIPPED) if (existsSync(join(source, name))) cpSync(join(source, name), join(staging, name), { recursive: true, filter: path => !path.split(/[\\/]/).some(part => ['.venv','.state','__pycache__','runs','tests'].includes(part)) });
+    for (const name of SHIPPED) if (existsSync(join(source, name))) cpSync(join(source, name), join(staging, name), { recursive: true, filter: path => shipped(relative(source, path)) });
     const checked = spawnSync(process.execPath, [join(staging, 'scripts', 'harness-brand.mjs'), 'version'], { encoding: 'utf8', timeout: 30_000 });
     if (checked.status !== 0 || checked.stdout.trim() !== `Harness Brand ${version}`) {
       throw new Error(`The new copy does not run: ${checked.stderr.trim() || checked.stdout.trim() || 'no answer'}.`);

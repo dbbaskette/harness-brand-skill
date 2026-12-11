@@ -78,6 +78,7 @@ export function installShortcuts(names, { replace = false } = {}) {
     mkdirSync(join(alias, 'references'), { recursive: true });
     const within = [[join(alias, '.venv'), join(WORKER, '.venv')],
       [join(alias, 'references', 'rebranding.md'), join(ROOT, 'references', 'rebranding.md')],
+      [join(alias, 'references', 'document-templates.md'), join(ROOT, 'references', 'document-templates.md')],
       [join(alias, 'references', 'brand'), join(info.snapshot, 'references', 'brand')]];
     // The skills folders link to the shortcut through the stable address, so they survive an update
     // (which makes the shortcut again); inside the shortcut, links are relative.

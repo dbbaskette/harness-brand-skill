@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 /** {root, shared}: the address to give out for the Harness Brand in `folder`, and the shared place it is
  *  installed in (null when it is not the installed copy). */
-export function addressOf(folder) {
+function addressOf(folder) {
   const actual = realpathSync(folder);
   const versions = dirname(actual);
   if (basename(versions) !== 'versions') return { root: actual, shared: null };

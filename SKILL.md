@@ -1,6 +1,6 @@
 ---
 name: harness-brand
-description: Use local brand packs to supply visual and writing guidance, templates and icons for branded slides, blogs and infographics. Build and validate packs, export brand contracts audit finished PowerPoint decks, and rebrand existing Google Slides or Docs with a selected local profile.
+description: Brand packs for branded slides, blogs, infographics and documents: brand guidance, templates and icons. Build and check packs, export brand contracts, audit PowerPoint decks, and rebrand Google Slides or Docs with a local brand profile.
 ---
 
 # Harness Brand
@@ -30,8 +30,9 @@ local brands folder that `data --install FOLDER` copies brands into
 (`~/Library/Application Support/Harness Brand/brands` on a Mac).
 `brands` lists the usable brands and variants; `doctor` says what is missing.
 `documents --brand B` lists a brand's Word document templates (a solution brief, a white
-paper) with what each is for and its file; start a branded document from that file, and
-read each entry's `notes` first (fonts it needs, what is placeholder, whether it is official).
+paper) with what each is for and its file; read each entry's `notes` first (fonts it needs,
+what is placeholder, whether it is official). To flow a document into one, read
+[document templates](references/document-templates.md).
 No company or private repository is required. If the folder is missing, ask for the
 parent folder containing the user's brand packs; see [setup](README.md#your-brands-folder).
 Honor an explicitly chosen brand. Otherwise retain a settled project choice or ask
@@ -40,19 +41,12 @@ Load only the selected brand's guidance and the references needed for this task.
 
 ## Slides
 
-Read [references/harness-slides.md](references/harness-slides.md) before building a deck. In short:
-
-1. `guidance start --skill slides --project DIR --brand BRAND` starts Harness Slides' public
-   guidance with the brand's own steps, commands and worker guidance. Keep its `task`; in a
-   later session `guidance resume --task ID` returns the `runtime` to use now, and a
-   `notice` to show the person when Harness Slides was updated since the deck was started.
-2. After the person approves the draft, `look samples` draws one slide in each of the brand's
-   deck directions; `look choose` records their pick in their words.
-3. `contract export --medium slides --brand BRAND --delivery live|reading --output NEW_DIR`
-   gives Harness Slides the brand: colours, type, template, icon deck and deck direction.
-4. `icons --query "<concept>"` finds an icon to place by its id.
-5. `presentation --brand BRAND --file deck.pptx` audits the finished deck; then follow
-   [references/slide-review.md](references/slide-review.md).
+Read [references/harness-slides.md](references/harness-slides.md) before building a deck: it
+holds the steps and checkpoints. Start with `guidance start --skill slides --project DIR
+--brand BRAND` and keep its `task`; a later session runs `guidance resume --task ID`. Its
+`commands` block gives every other command the deck needs in full. To audit a finished
+deck, run `presentation --brand BRAND --file deck.pptx`, then follow
+[references/slide-review.md](references/slide-review.md).
 
 ## Blogs and infographics
 
@@ -70,8 +64,10 @@ in [docs/icon-library-format.md](docs/icon-library-format.md).
 ## Rebranding an existing Google file
 
 For content-preserving branding of an existing deck or document, read
-[the rebranding workflow](references/rebranding.md). Use `rebrand status --brand ID`
-to locate only that brand's installed rules and template guidance, then
+[the rebranding workflow](references/rebranding.md); to put a document into a brand's
+white paper or solution brief instead, read
+[document templates](references/document-templates.md). Use `rebrand status --brand ID` to
+locate only that brand's installed rules and template guidance, then
 `rebrand run SOURCE --brand ID`. Keep business content and return a new native copy.
 Visual acceptance requires every rendered page and the native output; content checks
 alone do not establish it. Never substitute generation or another brand for an

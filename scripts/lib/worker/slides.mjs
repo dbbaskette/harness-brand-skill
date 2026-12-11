@@ -20,7 +20,7 @@ export const older = (version, minimum) => {
 
 /** The places Harness Slides is looked for: HARNESS_SLIDES_ROOT alone when set, else the
  *  skills folders of each assistant. */
-export function slidesPlaces({ home = homedir(), environment = process.env } = {}) {
+function slidesPlaces({ home = homedir(), environment = process.env } = {}) {
   if (environment.HARNESS_SLIDES_ROOT) return [resolve(environment.HARNESS_SLIDES_ROOT)];
   return [join(home, '.agents', 'skills', 'harness-slides'),
     join(environment.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills', 'harness-slides'),

@@ -8,7 +8,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sha256 } from './lib/pack/check.mjs';
-import { SHIPPED } from './lib/install.mjs';
+import { SHIPPED, shipped } from './lib/install.mjs';
 import { writeZip } from './lib/zip.mjs';
 import { VERSION } from './version.mjs';
 
@@ -16,15 +16,15 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** Every shipped file, as [path inside the release, absolute path], in a stable order: the files
  *  Git tracks when this is a Git checkout, so nothing stray is shipped. */
-export function releaseFiles(root = ROOT) {
+function releaseFiles(root = ROOT) {
   const tracked = spawnSync('git', ['ls-files', '-z', '--', ...SHIPPED], { cwd: root, encoding: 'utf8' });
   if (tracked.status === 0 && tracked.stdout) {
-    return tracked.stdout.split('\0').filter(path => path && !path.split('/').some(part => ['.venv','.state','__pycache__','runs','tests'].includes(part))).sort().map((path) => [path, join(root, path)]);
+    return tracked.stdout.split('\0').filter(path => path && shipped(path)).sort().map((path) => [path, join(root, path)]);
   }
   const found = [];
   const walk = (place) => {
     if (statSync(place).isDirectory()) {
-      for (const name of readdirSync(place).sort()) if (!name.startsWith('.') && !['__pycache__','runs','tests'].includes(name)) walk(join(place, name));
+      for (const name of readdirSync(place).sort()) if (!name.startsWith('.') && shipped(relative(root, join(place, name)))) walk(join(place, name));
     } else {
       found.push([relative(root, place).split(sep).join('/'), place]);
     }
