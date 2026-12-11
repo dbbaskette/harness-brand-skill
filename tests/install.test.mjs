@@ -35,6 +35,8 @@ test('the installer keeps the release in the shared place, links each skills fol
     assert.equal(readlinkSync(join(home, place)), join(shared, 'current'), `${place} links to current`);
     assert.ok(existsSync(join(home, place, 'SKILL.md')), place);
     assert.ok(!existsSync(join(home, place, 'tests')), `${place} holds no tests`);
+    assert.ok(existsSync(join(home, place, 'docs', 'brand-pack-format.md')), `${place} holds the format docs`);
+    assert.ok(!existsSync(join(home, place, 'docs', 'superpowers')), `${place} holds no working plans`);
     assert.match(spawnSync(process.execPath, [join(home, place, 'scripts', 'harness-brand.mjs'), 'version'], { encoding: 'utf8' }).stdout, /^Harness Brand /);
   }
   assert.equal(readFileSync(join(home, '.config', 'harness-brand', 'data'), 'utf8'), `${data}\n`);
@@ -71,6 +73,8 @@ test('a release is one zip with harness-brand/ at its root and a two-word checks
     assert.ok(names.includes(needed), needed);
   }
   assert.ok(!names.some((each) => each.includes('/tests/') || each.includes('apply-brand') || each.endsWith('.zip')));
+  assert.ok(names.includes('harness-brand/docs/brand-pack-format.md'));
+  assert.ok(!names.some((each) => each.startsWith('harness-brand/docs/superpowers/')), 'working plans are not shipped');
   assert.match(readFileSync(join(ROOT, 'scripts', 'harness-brand.mjs'), 'utf8'), /\bbrands\b/, 'Marketing Studio finds the skill by this word');
 });
 

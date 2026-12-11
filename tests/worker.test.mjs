@@ -100,10 +100,12 @@ test('contract refusals are one sentence each, and write nothing', () => {
   const cases = [
     [['contract', 'export', '--brand', 'nosuch', '--output', fresh()], /^Unknown brand: nosuch\. Choose Example Co\.$/],
     [['contract', 'export', '--brand', 'example', '--variant', 'dark', '--output', fresh()], /^Unknown example variant: dark\. Choose light\.$/],
-    [['contract', 'export', '--brand', 'example', '--medium', 'video', '--output', fresh()], /^Choose medium slides\|blog and delivery live\|reading$/],
-    [['contract', 'export', '--brand', 'example'], /^Choose a new output directory$/],
-    [['contract', 'export', '--brand', 'example', '--colour', 'red', '--output', fresh()], /^Unsupported contract option$/],
-    [['contract'], /^Use contract export\|check$/],
+    [['contract', 'export', '--brand', 'example', '--medium', 'video', '--output', fresh()], /^There is no video contract: choose --medium slides or --medium blog\.$/],
+    [['contract', 'export', '--brand', 'example', '--delivery', 'film', '--output', fresh()], /^film is not a delivery: choose --delivery live \(a talk\) or --delivery reading \(a handout\)\.$/],
+    [['contract', 'export', '--brand', 'example'], /^Give --output NEW_DIR, a folder that does not exist yet: the contract is written into it\.$/],
+    [['contract', 'export', '--brand', 'example', '--colour', 'red', '--output', fresh()], /^contract export does not take --colour; it takes --brand, --variant, --medium, --delivery, --voice-profile, --output\.$/],
+    [['contract', 'check', 'extra', '--file', 'x.json'], /^contract check takes no other words: extra\. Usage: harness-brand contract export .* --output NEW_DIR, or harness-brand contract check --file brand-contract\.json\.$/],
+    [['contract'], /^Choose contract export or contract check\. Usage: harness-brand contract export --brand B .*--output NEW_DIR, or harness-brand contract check --file brand-contract\.json\.$/],
   ];
   for (const [args, expected] of cases) {
     const done = run(env, ...args);
@@ -162,6 +164,9 @@ test('a brand for writing only gives blog contracts and refuses slides in a sent
   assert.equal(run(env, 'contract', 'export', '--medium', 'blog', '--brand', 'example', '--output', fresh()).status, 0);
   const slides = run(env, 'contract', 'export', '--medium', 'slides', '--brand', 'example', '--output', fresh());
   assert.match(slides.stderr.trim(), /^The Example Co brand has no slides: its light variant has no template\.$/);
+  const guidance = run(env, 'guidance', 'start', '--skill', 'slides', '--project', mkdtempSync(join(tmpdir(), 'hb-project-')), '--brand', 'example');
+  assert.equal(guidance.status, 1);
+  assert.match(guidance.stderr.trim(), /^The Example Co brand has no slides: its light variant has no slide template, so it cannot guide a deck\. Choose a brand or variant with slides \(harness-brand brands lists them\), or use Example Co for a blog \(harness-brand contract export --medium blog\)\.$/);
 });
 
 test('brands lists the default variant first, and a bare option is refused in a sentence', () => {

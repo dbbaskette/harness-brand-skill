@@ -6,7 +6,7 @@ import { ROLES } from './check.mjs';
 const HEX = /^#[0-9a-f]{6}$/;
 
 /** For each role, the tokens.json colour names that usually play it, best first. */
-export const ROLE_NAMES = {
+const ROLE_NAMES = {
   canvasPrimary: ['surface', 'background', 'canvas', 'bg'],
   canvasSecondary: ['surface-panel', 'panel', 'surface-raised', 'surface-secondary', 'mist', 'table-band', 'gray-50',
     'cool-gray-1', 'broadcom-gray'],
@@ -129,7 +129,7 @@ function directionFor(id, variant, slides, layouts) {
   };
 }
 
-export const AUDIT = {
+const AUDIT = {
   schema: 1, minTextPt: 18, maxWords: 60, textLedWords: 45, overlapRatio: 0.1, outOfBoundsInches: 0.02,
   contrast: { normal: 4.5, large: 3 }, tolerances: { titlePositionPt: 5, fontPt: 1, iconSizePt: 4 },
   consistency: { minimumSlides: 3, majorityFraction: 0.6 }, starterText: ['click to add', 'click to edit', 'lorem ipsum'],

@@ -11,10 +11,11 @@ import { VERSION } from './version.mjs';
 
 const USAGE = 'Usage: harness-brand guidance start|resume --skill slides --project DIR [--task ID] [--brand BRAND [--variant VARIANT]]';
 
-export const CHECKPOINTS = [
-  'Intake, once, before the draft: the brand, live talk or handout (default live for a presentation), and the research offer.',
-  'Draft approval: the person approves what the deck says, reviewed as a whole; per-slide design helpers only on an explicit walkthrough request or in a studio design session.',
-  'Look: the person picks one of the rendered look samples before the first build, unless an approved direction for this deck is supplied. With no way to render, use the default direction, choose with --unrendered and call the deck an unreviewed draft.',
+// One line each; entry (references/harness-slides.md) gives them in full.
+const CHECKPOINTS = [
+  'Intake: the brand, live talk or handout, and the research offer, settled once before the draft.',
+  'Draft approval: the person approves what the deck says, as a whole.',
+  'Look: the person picks a rendered look sample before the first build; entry says when it is skipped or unrendered.',
   'Final acceptance: the person accepts the rendered native deck after the brand audit and review.',
 ];
 
@@ -58,7 +59,11 @@ export async function main(args) {
   if (values.variant && !values.brand) throw new Error('--variant needs --brand.');
   // An unknown brand is refused before any guidance task starts.
   const chosen = values.brand ? choose(dataFolder(), values.brand, values.variant) : null;
-  if (chosen && !chosen.brand.variants[chosen.variant].slides) throw new Error(`The ${chosen.name} brand has no slides.`);
+  if (chosen && !chosen.brand.variants[chosen.variant].slides) {
+    const documents = chosen.brand.documents?.length ? `, or a document in its templates (harness-brand documents --brand ${chosen.id})` : '';
+    throw new Error(`The ${chosen.name} brand has no slides: its ${chosen.variant} variant has no slide template, so it cannot guide a deck. `
+      + `Choose a brand or variant with slides (harness-brand brands lists them), or use ${chosen.name} for a blog (harness-brand contract export --medium blog)${documents}.`);
+  }
   // Harness Slides names its own runtime: no folder is passed in, so the `runtime` it returns is
   // the one installed now, at the address it keeps across updates. Its result is passed on whole,
   // with the `notice` it adds when saved work continues on another version than it started on.
