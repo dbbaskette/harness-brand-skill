@@ -1,7 +1,7 @@
 """Keep what the Drive export/import round trip would lose.
 
 Google access is Drive only: a deck is exported as .pptx, formatted, and imported as a new
-native deck. Two things do not survive that import, however the file is styled:
+native deck. Three things do not survive that import, however the file is styled:
 
   icon fonts   Google's importer replaces an icon font with a text font (`Material Icons`
                becomes `Mate`), so every icon shows as its name in serif text, spilling over
@@ -10,8 +10,11 @@ native deck. Two things do not survive that import, however the file is styled:
   numbering    A numbered list with blank spacer lines between its items is one list in
                Google, but the exported file restarts it at 1 after each blank line. The
                items get explicit numbers.
+  link colour  A link in the text takes the theme's link colour, whatever colour the file gives
+               it: white words on a dark button turn blue and cannot be read. When the link is
+               all the button says, the button itself carries it and the words keep their colour.
 
-Both run on the formatted file, after branding, so each picture has the size and colour the
+All run on the formatted file, after branding, so each picture has the size and colour the
 formatter gave the icon (scaled to the brand canvas, contrast already fixed) and the upload is
 what the content check of the returned copy expects. Every repair is recorded for the report;
 anything that cannot be repaired (an icon font that is not bundled, an unknown icon name) is
@@ -73,7 +76,7 @@ def theme_scheme(slide):
     scheme={}
     colours=theme.find('.//'+E.A+'clrScheme')
     for slot in (colours if colours is not None else []):
-        if len(slot):scheme[etree.QName(slot).localname]=(slot[0].get('val') or slot[0].get('lastClr') or '').lower()
+        if len(slot):scheme[etree.QName(slot).localname]=(slot[0].get('lastClr') or slot[0].get('val') or '').lower()
     cmap=master._element.find(E.P+'clrMap')
     for name,default in (('bg1','lt1'),('tx1','dk1'),('bg2','lt2'),('tx2','dk2')):
         scheme[name]=scheme.get(cmap.get(name,default) if cmap is not None else default,'')
@@ -195,11 +198,37 @@ def number_lists(prs,log):
                             'detail':f'Items after blank spacer lines keep their numbers ({min(fixed)}–{max(fixed)}) instead of restarting at 1. This assumes a blank line inside a numbered list is spacing, not a new list.'})
 
 
+def links_to_buttons(prs,log):
+    """Move a link from the words to their shape where the theme's link colour could not be read."""
+    for n,slide in enumerate(prs.slides,1):
+        tree=slide.shapes._spTree;flat=E.flat_shapes(tree);scheme=None
+        for k,(el,_) in enumerate(flat):
+            body=el.find(E.P+'txBody') if el.tag==E.P+'sp' else None
+            if body is None:continue
+            props=list(E.run_props(body));linked=[p for p in props if p.find(E.A+'hlinkClick') is not None]
+            if not linked:continue
+            scheme=scheme or theme_scheme(slide)
+            ground=E.backdrop(flat,k,scheme.get('bg1','ffffff'),scheme,E.template_under(slide));theme=scheme.get('hlink')
+            if not ground or not theme or E.contrast(theme,ground)>=4.5:continue
+            colours=[E.resolve_color(f[0],scheme)[0] for p in linked if (f:=p.find(E.A+'solidFill')) is not None and len(f)]
+            if len(colours)!=len(linked) or any(not c or E.contrast(c,ground)<=E.contrast(theme,ground) for c in colours):continue
+            node=el.find('.//'+E.P+'cNvPr')
+            rels=[p.find(E.A+'hlinkClick').get(E.R+'id') for p in linked];target={slide.part.rels[r].target_ref for r in rels if r}
+            if len(linked)!=len(props) or len(target)!=1 or not all(rels) or any(p.find(E.A+'hlinkClick').get('action') for p in linked) or node.find(E.A+'hlinkClick') is not None:
+                log.append({'slide':n,'shape_id':node.get('id'),'change':'link colour not kept','status':'unresolved',
+                            'detail':"Google's import gives this link the theme's link colour, which is hard to read on its background. Set its colour by hand."});continue
+            for p in linked:p.remove(p.find(E.A+'hlinkClick'));p.set('u','sng')
+            link=etree.Element(E.A+'hlinkClick');link.set(E.R+'id',rels[0]);node.insert(0,link)
+            log.append({'slide':n,'shape_id':node.get('id'),'change':'link moved to its button','status':'applied',
+                        'detail':"The whole shape opens the link and its words keep their colour; Google's import recolours links in text."})
+
+
 def prepare(data):
     """Apply the round-trip repairs to formatted .pptx bytes. Returns (bytes, records)."""
     from pptx import Presentation
     prs=Presentation(io.BytesIO(data));log=[]
     icons_to_pictures(prs,log)
     number_lists(prs,log)
+    links_to_buttons(prs,log)
     if not any(r['status']=='applied' for r in log):return data,log
     out=io.BytesIO();prs.save(out);return out.getvalue(),log

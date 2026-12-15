@@ -13,6 +13,17 @@ import identity_engine as E
 ROOT=Path(__file__).resolve().parents[1]
 from brand_config import BRAND,PROFILE,RULES
 LAYOUT=RULES['layouts']
+# Code samples keep a code font. A brand's profile can name another with `code_font`, or set it to
+# null to have code in the brand's own font.
+CODE_FONT=RULES.get('code_font','Courier New')
+CODE_FACE=re.compile(r'\bmono\b|monospace|mono$|consolas|courier|menlo|monaco|inconsolata|\bcode\b|lucida console|andale|cascadia|\bhack\b',re.I)
+STANDARD_STEPS=(20,18,16)  # tried in turn for a header line that is too long
+
+
+def brand_face(current):
+    """The typeface this brand uses for text now set in `current`."""
+    if E.SYMBOL.search(current or ''):return current
+    return CODE_FONT if CODE_FONT and CODE_FACE.search(current or '') else BRAND['font']
 
 
 def sid(el):
@@ -29,9 +40,41 @@ def shape_with(tree,ident):
 def heading(slide):
     candidates=[e for e in slide.shapes._spTree if e.tag==E.P+'sp' and E.text_of(e).strip() and not E.shape_name(e).startswith(E.CHROME_PREFIX) and E.ph_type(e) not in E.FOOTER_PH]
     if not candidates:return None
+    top=lambda e:(E.xfrm_box(e) or (0,10**12,0,0))[1]
     titles=[e for e in candidates if E.ph_type(e) in E.TITLE_PH]
-    candidates=titles or [e for e in candidates if len(E.text_of(e).split())<=24]
-    return min(candidates,key=lambda e:(E.xfrm_box(e) or (0,10**12,0,0))[1]) if candidates else None
+    if titles:return min(titles,key=top)
+    candidates=[e for e in candidates if len(E.text_of(e).split())<=24]
+    if not candidates:return None
+    # Nothing is tagged as the title: it is the largest text in the row along the top, not
+    # whatever is highest (a step badge in the corner often is).
+    height=slide.part.package.main_document_part.presentation.slide_height
+    first=min(top(e) for e in candidates)
+    row=[e for e in candidates if top(e)<=first+.12*height]
+    worded=[e for e in row if not re.fullmatch(NUMERIC,E.text_of(e).strip())]
+    return min(worded or row,key=lambda e:(-type_size(e),top(e)))
+
+
+NUMERIC=r'[\d\s.,%+$×x:/−–-]+'
+
+
+def type_size(el):
+    """Largest type size in a shape, in points."""
+    return max([int(r.get('sz','1800'))/100 for r in E.run_props(el)] or [0])
+
+
+def subtitle_below(slide,head):
+    """A plain text box that plainly is the subtitle of an untagged title: one smaller line right
+    under it, same left edge, running across the slide. Anything less clear stays body content."""
+    if head is None or E.ph_type(head) is not None:return None
+    h=shape_box(head);width=slide.part.package.main_document_part.presentation.slide_width
+    if not h:return None
+    for el in slide.shapes._spTree:
+        b=shape_box(el)
+        if el.tag!=E.P+'sp' or el is head or E.ph_type(el) is not None or not b or not E.text_of(el).strip():continue
+        paragraphs=[p for p in el.iter(E.A+'p') if E.text_of(p).strip()]
+        if (len(paragraphs)==1 and len(E.text_of(el).split())<=30 and abs(b[0]-h[0])<=3*12700 and b[2]>=.6*width
+                and -4*12700<=b[1]-(h[1]+h[3])<=14*12700 and .5*type_size(head)<=type_size(el)<type_size(head)):return el
+    return None
 
 
 def is_statistic(el,scale=1.0):
@@ -39,7 +82,7 @@ def is_statistic(el,scale=1.0):
     Treated as a heading it would be shrunk to title size, moved to the top and lose its weight.
     `scale` converts the source's point sizes to the brand canvas."""
     sizes=[int(r.get('sz','0')) for r in E.run_props(el)]
-    return (bool(re.fullmatch(r'[\d\s.,%+$×x:/−–-]+',E.text_of(el).strip())) and bool(sizes)
+    return (bool(re.fullmatch(NUMERIC,E.text_of(el).strip())) and bool(sizes)
             and min(sizes)*scale>=150*RULES['title_size'])
 
 
@@ -74,18 +117,97 @@ def roles_for(prs):
         cover=cover_layout and not content_layout and not re.search(r'only|content|column',lname)
         cover=cover and simple and not body and not structured
         text=' '.join(E.text_of(e) for e in texts).strip().lower()
-        closing=simple and not visuals and n==len(prs.slides) and bool(
-            re.fullmatch(r'(thank you[!.]?|questions[?]?|q\s*&\s*a)',text))
+        ending=r'(thank you[!.]?|questions[?]?|q\s*&\s*a)'
+        closing=simple and not visuals and n==len(prs.slides) and bool(re.fullmatch(ending,text))
+        if not texts and not visuals and re.search(r'closing|thank|\bend\b',lname):
+            # The words are drawn on the source layout and the slide itself is empty.
+            drawn=' '.join(E.text_of(e) for e in authored_layout_text(slide)).strip().lower()
+            closing=bool(re.fullmatch(ending,drawn))
         divider=(lt=='secHead' or bool(re.search(r'section|divider|breaker|chapter',lname)))
         section=simple and not visuals and not body and not content_layout and divider
         roles[n]='closing' if closing else 'cover' if cover else 'section' if section else 'content'
     return roles
 
 
+def authored_layout_text(slide):
+    """Words the source layout draws itself, outside placeholders: not legal lines or page numbers."""
+    return [e for e in slide.slide_layout.shapes._spTree if e.tag==E.P+'sp' and E.ph_type(e) is None
+            and E.text_of(e).strip() and not E.LEGAL.search(E.text_of(e)) and not E.is_slide_number_box(e)]
+
+
+def is_statement(slide):
+    """One sentence on a layout made for a single statement or quotation, and nothing else."""
+    if not re.search(r'statement|quote',slide.slide_layout.name or '',re.I):return None
+    shapes=[e for e in slide.shapes._spTree if e.tag in (E.P+'sp',E.P+'pic',E.P+'grpSp',E.P+'graphicFrame',E.P+'cxnSp')
+            and E.ph_type(e) not in E.FOOTER_PH and not E.is_slide_number_box(e)]
+    if len(shapes)!=1 or shapes[0].tag!=E.P+'sp':return None
+    paragraphs=[p for p in shapes[0].iter(E.A+'p') if E.text_of(p).strip()]
+    return shapes[0] if len(paragraphs)==1 and 6<=len(E.text_of(shapes[0]).split())<=40 else None
+
+
+def place_statements(prs,statements,stats):
+    """Without its old artwork a statement would sit in one corner: use the whole content area."""
+    for n,ident in statements.items():
+        slide=prs.slides[n-1];el=shape_with(slide.shapes._spTree,ident)
+        if el is None:continue
+        margin=RULES['margin'];top=RULES['title_boxes']['content'][1];width=prs.slide_width/12700-2*margin
+        # Large text where the sentence is short enough; a long sentence uses the title size.
+        size=40 if text_width(E.text_of(el),40)*1.05<=3*width else RULES['title_size']
+        set_box(el,tuple(v*12700 for v in (margin,top,width,RULES['content_bottom']-top)))
+        style_text(el,size,RULES['title_colors']['content'],False)
+        body=el.find(E.P+'txBody/'+E.A+'bodyPr')
+        if body is not None:
+            body.set('anchor','ctr')
+            for key in ('lIns','rIns','tIns','bIns'):body.set(key,'0')
+        stats['statements_centred']+=1
+
+
+def drop_empty_placeholders(prs):
+    """Empty source placeholders show nothing, but untagged they would be left as stray empty text
+    boxes. One with its own fill, outline or animation stays."""
+    count=0
+    for slide in prs.slides:
+        animated={e.get('spid') for e in slide._element.iter(E.P+'spTgt')}
+        for el in list(slide.shapes._spTree):
+            if el.tag!=E.P+'sp' or E.ph_type(el) is None or E.ph_type(el) in E.FOOTER_PH or E.text_of(el).strip() or sid(el) in animated:continue
+            if any(True for _ in el.iter(E.A+'fld',E.A+'solidFill',E.A+'gradFill',E.A+'blipFill',E.A+'pattFill',E.A+'hlinkClick')):continue
+            el.getparent().remove(el);count+=1
+    return count
+
+
+def tag_titles(prs,roles,title_ids,stats):
+    """Make each heading the native title of its layout, so outlines, screen readers and later
+    template changes find it. Position, size and colour are already explicit on the shape."""
+    for n,slide in enumerate(prs.slides,1):
+        el=shape_with(slide.shapes._spTree,title_ids.get(n))
+        if el is None or el.tag!=E.P+'sp' or E.ph_type(el) is not None or shape_box(el) is None:continue
+        kinds={E.ph_type(e) for e in slide.slide_layout.shapes._spTree if e.tag==E.P+'sp'}
+        kind=next((k for k in ('title','ctrTitle') if k in kinds),None)
+        props=el.find(E.P+'nvSpPr/'+E.P+'nvPr')
+        if kind is None or props is None:continue
+        etree.SubElement(props,E.P+'ph',type=kind);props.insert(0,props[-1])
+        stats['titles_tagged']+=1
+
+
+def hidden_text(prs):
+    """[{shape ids}] per slide: text whose centre lies under a filled shape drawn above it."""
+    from round_trip import theme_scheme
+    result=[]
+    for slide in prs.slides:
+        flat=E.flat_shapes(slide.shapes._spTree);scheme=theme_scheme(slide);hidden=set()
+        for k,(el,b) in enumerate(flat):
+            if el.tag!=E.P+'sp' or not b or not E.text_of(el).strip() or E.shape_name(el).startswith(E.CHROME_PREFIX):continue
+            x,y=b[0]+b[2]/2,b[1]+b[3]/2
+            if any(q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3] and not E.shape_name(e).startswith(E.CHROME_PREFIX)
+                   and E.fill_of(e,scheme)[0]=='color' for e,q in flat[k+1:]):hidden.add(sid(el))
+        result.append(hidden)
+    return result
+
+
 def preserve_layout_text(prs,roles):
     """Retain authored layout text before the corporate layout is replaced."""
     for n,slide in enumerate(prs.slides,1):
-        if roles[n]!='content':continue
+        if roles[n] not in ('content','closing'):continue
         tree=slide.shapes._spTree;layout=slide.slide_layout
         existing={E.text_of(e).strip() for e in tree if E.text_of(e).strip()}
         ident=max(int(e.get('id')) for e in tree.iter(E.P+'cNvPr'))
@@ -96,6 +218,7 @@ def preserve_layout_text(prs,roles):
             rule=not text and (el.tag==E.P+'cxnSp' or geom is not None and geom.get('prst')=='line' or thin_bar)
             if el.tag not in (E.P+'sp',E.P+'cxnSp') or E.ph_type(el) is not None:continue
             if not text and not rule or text and text in existing:continue
+            if roles[n]=='closing' and not text:continue
             if E.LEGAL.search(text) or E.is_slide_number_box(el) or not b or b[1]>=.925*prs.slide_height:continue
             if rule and not (.03*prs.slide_width<=b[0] and b[0]+b[2]<=.97*prs.slide_width and .15*prs.slide_height<=b[1]):continue
             clone=copy.deepcopy(el)
@@ -217,6 +340,13 @@ def materialize_font_sizes(prs):
                     for attr in ('b','i'):
                         value=next((c.get(attr) for c in candidates if c is not None and c.get(attr) is not None),None)
                         if rp.get(attr) is None and value is not None:rp.set(attr,value)
+                # A colour set on the source layout (blue subheads) goes with the layout too.
+                # Plain body colour stays inherited, and so do links, which follow the theme.
+                fill=next((f for c in candidates if c is not None and (f:=c.find(E.A+'solidFill')) is not None and len(f)),None)
+                if fill is not None and not (fill[0].get('val') in ('tx1','dk1') and not len(fill[0])):
+                    for rp in E.run_props(para):
+                        if rp.find(E.A+'hlinkClick') is None and not any(rp.find(E.A+kind) is not None for kind in E.FILL_TAGS):
+                            rp.insert(1 if rp.find(E.A+'ln') is not None else 0,copy.deepcopy(fill))
 
 
 def free_header_box(box,obstacles,text,size):
@@ -226,7 +356,31 @@ def free_header_box(box,obstacles,text,size):
         if not b or b[1]>=y+h or b[1]+b[3]<=y:continue
         left,right=b[0]-8*12700,b[0]+b[2]+8*12700
         intervals=[piece for a,z in intervals for piece in ((a,min(z,left)),(max(a,right),z)) if piece[1]-piece[0]>=text_width(text,size)*12700]
+    # The whole width counts as free only when the text fits it on one line.
+    intervals=[(a,z) for a,z in intervals if z-a>=text_width(text,size)*12700]
     return (intervals[0][0],y,intervals[0][1]-intervals[0][0],h) if intervals else None
+
+
+def template_number(layout):
+    """The template's own page number (text box or placeholder), from the layout or its master."""
+    for page in (layout,layout.slide_master):
+        for el in page.shapes._spTree:
+            if (E.ph_type(el)=='sldNum' or E.is_slide_number_box(el)) and E.xfrm_box(el):return copy.deepcopy(el)
+    return None
+
+
+def match_number(el,native,page_height):
+    """Put the slide's page number where, and as large as, the template draws its own."""
+    b=E.xfrm_box(native)
+    if b[1]<.9*page_height:return
+    set_box(el,b);body,theirs=el.find(E.P+'txBody'),native.find(E.P+'txBody')
+    if theirs is None:return
+    if theirs.find(E.A+'bodyPr') is not None:body.replace(body.find(E.A+'bodyPr'),copy.deepcopy(theirs.find(E.A+'bodyPr')))
+    size=next((r.get('sz') for r in theirs.iter(E.A+'rPr') if r.get('sz')),None)
+    align=next((p.get('algn') for p in theirs.iter(E.A+'pPr') if p.get('algn')),'l')
+    for rp in E.run_props(body):
+        if size:rp.set('sz',size)
+    for pp in body.iter(E.A+'pPr'):pp.set('algn',align)
 
 
 def attach_template(prs,roles,stats):
@@ -235,6 +389,7 @@ def attach_template(prs,roles,stats):
     for entry in list(target.slides._sldIdLst):
         target.part.drop_rel(entry.rId);target.slides._sldIdLst.remove(entry)
     layouts={l.name:l for l in target.slide_masters[RULES['master_index']].slide_layouts}
+    numbers={name:template_number(layouts[name]) for name in set(LAYOUT.values()) if name in layouts}
     # Use one slide-local dynamic number, avoiding inherited duplicates.
     for page in [*target.slide_masters,*target.slide_layouts]:
         for el in list(page.shapes._spTree):
@@ -301,6 +456,10 @@ def attach_template(prs,roles,stats):
             for rp in E.run_props(el):
                 if rp.get('sz') is None:rp.set('sz',str(default*100))
         for ph in list(tree.iter(E.P+'ph')):ph.getparent().remove(ph)
+        number=next((e for e in tree if E.shape_name(e)=='brand:slide-number'),None)
+        native=numbers.get(LAYOUT[roles[n]])
+        if native is None:native=numbers.get(LAYOUT['content'])
+        if number is not None and native is not None:match_number(number,native,target.slide_height)
         for rel in list(slide.part.rels.values()):
             if rel.reltype==RT.SLIDE_LAYOUT:slide.part.drop_rel(rel.rId)
         layout=layouts[LAYOUT[roles[n]]]
@@ -344,7 +503,8 @@ def style_text(el,size=None,color=None,bold=None):
         for kind in ('latin','ea','cs'):
             font=rp.find(E.A+kind)
             if font is None:font=etree.SubElement(rp,E.A+kind)
-            if not E.SYMBOL.search(font.get('typeface','')):font.set('typeface',BRAND['font'])
+            # Text with no Latin face of its own inherits one; the run's other scripts follow it.
+            font.set('typeface',brand_face(font.get('typeface') or (rp.find(E.A+'latin').get('typeface') if rp.find(E.A+'latin') is not None else '')))
         if color:
             for fill in list(rp.findall(E.A+'solidFill')):rp.remove(fill)
             rp.insert(0,E.solid(color))
@@ -390,8 +550,23 @@ def fit_label_padding(el,stats):
             stats['label_padding_fitted']+=1
 
 
+def deck_subtitle_size(prs,roles,subtitle_ids):
+    """One subtitle size for the deck: the brand's, unless a quarter or more of the subtitles are too
+    long for it on one line. Two sizes alternating from slide to slide look like a mistake; a
+    single long one steps down alone."""
+    size=RULES['subtitle_size'];width=RULES['subtitle_boxes']['content'][2]
+    lines=[E.text_of(el) for n,slide in enumerate(prs.slides,1) if roles[n]=='content' and (el:=shape_with(slide.shapes._spTree,(subtitle_ids or {}).get(n))) is not None]
+    if sum(text_width(t,size)>width for t in lines)*4<max(1,len(lines)):return size
+    return next((v for v in STANDARD_STEPS if v<size),size)
+
+
 def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
     """Apply safe role styles; retain dense or semantic constructions and report them later."""
+    deck_size=deck_subtitle_size(prs,roles,subtitle_ids)
+    overlap=lambda a,b:a[0]<b[0]+b[2] and b[0]<a[0]+a[2] and a[1]<b[1]+b[3] and b[1]<a[1]+a[3]
+    def words_box(el):
+        # Where the words are, not the whole (often full-width) box.
+        b=shape_box(el);return (b[0],b[1],min(b[2],text_width(E.text_of(el).strip(),type_size(el))*12700),b[3]) if b else None
     for n,slide in enumerate(prs.slides,1):
         tree=slide.shapes._spTree;role=roles[n]
         sidebar=any(E.shape_name(e)=='source-layout:sidebar' for e in tree)
@@ -409,7 +584,8 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
             for rp in el.iter(E.A+'rPr',E.A+'defRPr',E.A+'endParaRPr'):
                 rp.set('i','0')
                 for font in rp.findall(E.A+'latin')+rp.findall(E.A+'ea')+rp.findall(E.A+'cs'):
-                    if not E.SYMBOL.search(font.get('typeface','')) and font.get('typeface')!=BRAND['font']:font.set('typeface',BRAND['font']);stats['all_text_fonts_normalized']+=1
+                    face=brand_face(font.get('typeface',''))
+                    if font.get('typeface')!=face:font.set('typeface',face);stats['all_text_fonts_normalized']+=1
                 if rp.find(E.A+'hlinkClick') is not None:rp.set('u','sng')
             if role=='content' and el.tag==E.P+'sp' and el is not head and el is not subtitle:
                 text=E.text_of(el).strip()
@@ -473,17 +649,38 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
             old=shape_box(head)
             obstacles=[shape_box(e) for e in tree if e is not head and e is not subtitle and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
             box=tuple(v*12700 for v in target)
-            overlap=lambda a,b:a[0]<b[0]+b[2] and b[0]<a[0]+a[2] and a[1]<b[1]+b[3] and b[1]<a[1]+a[3]
+            sizes=[size]
+            if role=='content' and old:
+                # Artwork the words already sat on in the source is not in the way.
+                was=type_size(head);words=words_box(head)
+                obstacles=[b for b in obstacles if b and not overlap(words,b)]
+                # A title too long for the brand size takes the brand's place at its own size.
+                if RULES['title_size']>was>=.6*RULES['title_size']:sizes.append(was)
             safe=role in ('section','closing') or not any(b and overlap(box,b) for b in obstacles)
-            if not safe and role=='content':
-                alternative=free_header_box(box,obstacles,title,size)
-                if alternative:box=alternative;safe=True;stats['titles_shifted_around_artwork']+=1
+            if role=='content' and (not safe or text_width(title,size)>target[2]):
+                options=[(s,free_header_box(box,obstacles,title,s)) for s in sizes]
+                options=[(s,b) for s,b in options if b]
+                # Same left edge as every other title first, even at the smaller size.
+                options.sort(key=lambda o:abs(o[1][0]-box[0])>12700)
+                if options:
+                    size,found=options[0]
+                    if abs(found[2]-box[2])>1 or abs(found[0]-box[0])>1:stats['titles_shifted_around_artwork']+=1
+                    if size!=sizes[0]:stats['titles_placed_at_source_size']+=1
+                    box=found;safe=True
             max_lines=4 if role=='section' and subtitle is None else 2 if role!='content' else 1
             if safe and text_width(title,size)<=target[2]*max_lines:
                 set_box(head,box);style_text(head,size,color,False);stats['title_ramp_applied']+=1
                 bp=head.find(E.P+'txBody/'+E.A+'bodyPr')
                 if bp is not None:
-                    bp.set('anchor','t')
+                    if role!='content':
+                        # The words move to the template's place, so they align as it does there;
+                        # right-aligned for old artwork, they would hug the edge of the new panel.
+                        for pp in head.iter(E.A+'pPr'):
+                            pp.set('algn','l')
+                            for key in ('marL','indent'):pp.set(key,'0')
+                    # A closing panel centres its words as the template does.
+                    native=next((e.find(E.P+'txBody/'+E.A+'bodyPr') for e in slide.slide_layout.shapes._spTree if E.ph_type(e) in E.TITLE_PH),None) if role=='closing' else None
+                    bp.set('anchor',native.get('anchor','t') if native is not None else 't')
                     for k in ('lIns','rIns','tIns','bIns'):bp.set(k,'0')
             else:
                 # Keep the original position if the required size fits there safely.
@@ -497,10 +694,15 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
             b=RULES['subtitle_boxes'][role]
             box=tuple(v*12700 for v in b)
             others=[shape_box(e) for e in tree if e is not head and e is not subtitle and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
-            overlap=lambda a,b:a[0]<b[0]+b[2] and b[0]<a[0]+a[2] and a[1]<b[1]+b[3] and b[1]<a[1]+a[3]
-            available=free_header_box(box,others,E.text_of(subtitle),subtitle_size)
-            if available is None and role=='content':
-                available=free_header_box(tuple(v*12700 for v in (36,72,prs.slide_width/12700-72,22)),others,E.text_of(subtitle),subtitle_size)
+            if role=='content' and (words:=words_box(subtitle)):others=[b for b in others if b and not overlap(words,b)]
+            # A subtitle is one line. Too long for the brand size, it steps down through
+            # STANDARD_STEPS instead of wrapping onto the content below.
+            wanted=subtitle_size=deck_size if role=='content' else subtitle_size;steps=[wanted]
+            if role=='content':steps+=[v for v in STANDARD_STEPS if v<wanted]
+            rows=[box]+([tuple(v*12700 for v in (36,72,prs.slide_width/12700-72,22))] if role=='content' else [])
+            found=((s,a) for s in steps for row in rows if (a:=free_header_box(row,others,E.text_of(subtitle),s)))
+            subtitle_size,available=next(found,(wanted,box if role=='cover' and not any(b and overlap(box,b) for b in others) else None))
+            if available is not None and subtitle_size<RULES['subtitle_size'] and role=='content':stats['subtitles_stepped_down']+=1
             if available is not None:
                 box=available
                 set_box(subtitle,box);style_text(subtitle,subtitle_size,'#000000',False);stats['subtitle_ramp_applied']+=1
@@ -583,6 +785,43 @@ def fit_single_line(el,stats):
         stats['single_line_fit']+=1
 
 
+def header_ornament(content,width):
+    """Small artwork beside the title (a step badge, an icon) together with the words on it.
+
+    It keeps its place while the content below is fitted. The fitted group goes to the back, so
+    whatever stays out of it ends up in front: a badge must never be parted from its own label,
+    and artwork that touches the content is content."""
+    boxes=[(e,b) for e in content if (b:=shape_box(e))]
+    meets=lambda a,b:a[0]<b[0]+b[2] and b[0]<a[0]+a[2] and a[1]<b[1]+b[3] and b[1]<a[1]+a[3]
+    small=lambda b:b[1]<72*12700 and b[3]<80*12700 and b[2]<.2*width
+    kept=[(e,b) for e,b in boxes if small(b) and not E.text_of(e).strip()]
+    while added:=[(e,b) for e,b in boxes if small(b) and not any(e is k for k,_ in kept) and any(meets(b,q) for _,q in kept)]:kept+=added
+    rest=[(e,b) for e,b in boxes if not any(e is k for k,_ in kept)]
+    while touching:=[(e,b) for e,b in kept if any(meets(b,q) for _,q in rest)]:
+        rest+=touching;kept=[(e,b) for e,b in kept if not any(e is t for t,_ in touching)]
+    return [e for e,_ in kept]
+
+
+def nudge_ornament(tree,ornament,title_id,kept,content,width,stats):
+    """Move a badge that overhangs the right margin back to it, as one piece, if the row has room."""
+    boxes=[b for e in ornament if (b:=shape_box(e))]
+    if not boxes:return
+    over=max(b[0]+b[2] for b in boxes)-(width-RULES['margin']*12700)
+    if not 12700<over<=RULES['margin']*12700:return
+    left,top=min(b[0] for b in boxes)-over,min(b[1] for b in boxes);bottom=max(b[1]+b[3] for b in boxes)
+    head=shape_with(tree,title_id)
+    for el in tree:
+        b=shape_box(el)
+        if el in ornament or not b or E.shape_name(el).startswith(E.CHROME_PREFIX):continue
+        if E.text_of(el).strip():b=(b[0],b[1],min(b[2],text_width(E.text_of(el),type_size(el))*12700),b[3])
+        if b[1]<bottom and top<b[1]+b[3] and b[0]+b[2]>left-6*12700:return
+    for el in ornament:
+        b=shape_box(el);set_box(el,(b[0]-over,*b[1:]))
+    hb=shape_box(head) if head is not None else None
+    if hb and hb[1]<bottom and hb[0]+hb[2]>left-6*12700:set_box(head,(hb[0],hb[1],left-6*12700-hb[0],hb[3]))
+    stats['header_artwork_inside_margin']+=1
+
+
 def fit_content(prs,roles,title_ids,stats,keep=None):
     """`keep` is {slide: {shape ids}} of header text already placed (a restacked subtitle) that
     must stay with the title, outside the fitted content group."""
@@ -600,9 +839,10 @@ def fit_content(prs,roles,title_ids,stats,keep=None):
         content=[e for e in tree if e.tag in (E.P+'sp',E.P+'pic',E.P+'grpSp',E.P+'graphicFrame',E.P+'cxnSp')
                  and sid(e)!=title_ids.get(n) and not E.shape_name(e).startswith('brand:')
                  and sid(e) not in (keep or {}).get(n,())
-                 and not ((b:=shape_box(e)) and (
-                     (e.tag==E.P+'sp' and 72<=b[1]/12700<=80 and b[3]<=30*12700)
-                     or (not E.text_of(e).strip() and b[1]<72*12700 and b[3]<80*12700 and b[2]<.2*prs.slide_width)))]
+                 and not ((b:=shape_box(e)) and e.tag==E.P+'sp' and 72<=b[1]/12700<=80 and b[3]<=30*12700)]
+        ornament=header_ornament(content,prs.slide_width)
+        content=[e for e in content if e not in ornament]
+        nudge_ornament(tree,ornament,title_ids.get(n),(keep or {}).get(n,()),content,prs.slide_width,stats)
         boxes=[shape_box(e) for e in content]
         boxes=[b for b in boxes if b and b[2]>0 and b[3]>0 and b[0]<prs.slide_width and b[1]<prs.slide_height]
         if not boxes:continue
@@ -639,7 +879,7 @@ def fit_content(prs,roles,title_ids,stats,keep=None):
                     break
 
 
-def audit(prs,roles,title_ids,stats):
+def audit(prs,roles,title_ids,stats,subtitle_ids=None,statements=None):
     issues=[]
     def issue(slide,rule,detail):issues.append({'slide':slide,'rule':rule,'detail':detail})
     image_slides=[]
@@ -657,13 +897,17 @@ def audit(prs,roles,title_ids,stats):
         role=roles[n];tree=slide.shapes._spTree
         if slide.slide_layout.name not in (content_layouts if role=='content' else [LAYOUT[role]]):issue(n,'template_layout','Approved layout is missing.')
         head=shape_with(tree,title_ids.get(n))
-        if head is None:issue(n,'title','No unambiguous existing title; adding one requires authorship.')
+        if n in (statements or {}):pass  # the statement is the slide; it has no heading of its own
+        elif head is None:issue(n,'title','No unambiguous existing title; adding one requires authorship.')
         else:
             sizes={int(e.get('sz'))/100 for e in head.iter(E.A+'rPr') if e.get('sz')}
             required=RULES['title_size'] if role=='content' else RULES['display_size']
             if sizes!={required}:issue(n,'title_size',f'Expected {required} pt; retained sizes to avoid collision or overflow.')
             if role=='content' and (b:=shape_box(head)) and any(abs(v-w)>12700 for v,w in zip(b[:2],tuple(v*12700 for v in RULES['title_boxes']['content'][:2]))):issue(n,'title_position','Title retained outside the prescribed top-left position.')
             if E.title_case_issues(E.text_of(head),'sentence'):issue(n,'sentence_case_review','Review title casing while preserving product names and acronyms; no automatic rewriting.')
+        line=shape_with(tree,(subtitle_ids or {}).get(n))
+        if role=='content' and line is not None and {int(r.get('sz','0'))/100 for r in E.run_props(line)}!={RULES['subtitle_size']}:
+            issue(n,'subtitle_size',f"Expected {RULES['subtitle_size']} pt; a smaller size keeps the subtitle on one line. Shorten it to use the brand size.")
         if role=='content':
             # Do not manufacture a takeaway subtitle from body copy.
             # In the brand's subtitle slot, or stacked directly under a title that kept its own place.

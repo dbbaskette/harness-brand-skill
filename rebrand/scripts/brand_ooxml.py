@@ -395,11 +395,13 @@ def brand_office(data, tidy=False, remove_brand_shapes=None, compliance_report=N
         import round_trip
         result,kept=round_trip.prepare(result)
         if kept:
-            for change,key in (('icon kept as picture','icons_kept_as_pictures'),('list numbering kept','numbered_lists_kept')):
+            for change,key in (('icon kept as picture','icons_kept_as_pictures'),('list numbering kept','numbered_lists_kept'),('link moved to its button','links_moved_to_buttons')):
                 count=sum(1 for r in kept if r['change']==change and r['status']=='applied')
                 if count:stats[key]=count
             if compliance_report is not None:compliance_report['round_trip_repairs']=kept
-            if any(r['status']=='unresolved' for r in kept):
+            if any(r['change']=='link colour not kept' for r in kept):
+                warnings.append("Google's import will recolour some links on dark backgrounds. See the report.")
+            if any(r['status']=='unresolved' and r['change']=='icon font left as text' for r in kept):
                 warnings.append("Some icon-font text could not be kept as a picture; Google's import may show it as plain text. See the report.")
     if records and compliance_report is not None:compliance_report['icon_replacements']=records
     if compliance_report is not None and 'ppt/presentation.xml' in unpack(result)[0]:

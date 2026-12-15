@@ -50,6 +50,59 @@ class Restyler(engine.Restyler):
         super().__init__(*args,**kwargs)
         self.allowed_removals={}
         self.repairs=[]  # what slide_repairs kept intact, for the report
+    def recolor_and_fonts(self):
+        self.keep_white_text()
+        super().recolor_and_fonts()
+
+    def keep_white_text(self):
+        """White words on a mid-tone band: the nearest brand colour can be too light for them, and
+        they would turn black. Use the nearest brand colour of that hue that carries white text,
+        for that source colour throughout the deck, so equal colours stay equal."""
+        if self.spec.get('dark'):return
+        carried=set()
+        for slide in self.prs.slides:
+            flat=engine.flat_shapes(slide.shapes._spTree)
+            for k,(el,b) in enumerate(flat):
+                body=el.find(engine.P+'txBody') if el.tag==engine.P+'sp' else None
+                if body is None or not b or not engine.text_of(el):continue
+                colours=[engine.resolve_color(f[0],self.scheme)[0] for rp in engine.run_props(body) if (f:=rp.find(engine.A+'solidFill')) is not None and len(f)]
+                if not any(c and engine.luminance(c)>=.8 for c in colours):continue
+                x,y=b[0]+b[2]/2,b[1]+b[3]/2
+                under=next((e for e,q in [(el,b),*reversed(flat[:k])] if q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3] and engine.fill_of(e,self.scheme)[0]!='none'),None)
+                fill=next((c for c in under.find(engine.P+'spPr') if c.tag in (engine.A+'solidFill',engine.A+'gradFill')),None) if under is not None and under.find(engine.P+'spPr') is not None else None
+                if fill is not None:carried|={c.get('val').lower() for c in fill.iter(engine.A+'srgbClr')}
+        remap=self.spec.get('remap') or {}
+        for old in carried:
+            if engine.chroma(old)<12 or old in remap or '#'+old in remap or engine.contrast('ffffff',self.pal.nearest(old)[1])>=4.5:continue
+            hue=lambda h:__import__('colorsys').rgb_to_hsv(*engine.hex2rgb(h))[0]*360
+            apart=lambda a,b:min(abs(hue(a)-hue(b)),360-abs(hue(a)-hue(b)))
+            # Yellow-green to blue-green reads as one green; elsewhere the hue must stay close.
+            same=lambda a,b:apart(a,b)<=40 or all(65<=hue(h)<=170 for h in (a,b))
+            fits=[n for n,h in self.pal.pal.items() if engine.chroma(h)>=12 and engine.contrast('ffffff',h)>=4.5 and same(h,old)]
+            if fits:
+                remap[old]=self.pal.nearest(old,sorted(fits))[1];self.report['fills_matched_to_white_text']+=1
+        self.spec['remap']=remap
+
+    def _old_page_number(self,el):
+        if not super()._old_page_number(el):return False
+        if engine.is_slide_number_box(el):return True
+        # A typed digit standing on a small filled shape is a step badge ("1 Plan"), not a page
+        # number. Removing it would drop content that the content check is told to expect gone.
+        tree=next((a for a in el.iterancestors(engine.P+'spTree')),None)
+        flat=engine.flat_shapes(tree) if tree is not None else []
+        k=next((i for i,(e,_) in enumerate(flat) if e is el),None);b=flat[k][1] if k is not None else None
+        if not b:return True
+        x,y=b[0]+b[2]/2,b[1]+b[3]/2
+        return not any(q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3] and q[2]*q[3]<.1*self.sw*self.sh
+                       and engine.fill_of(e,self.scheme)[0]!='none' for e,q in flat[:k])
+
+    def _promote_layout_text(self,slide,n):
+        # Closing words drawn on the layout are already on the slide (preserve_layout_text).
+        present={engine.text_of(e) for e in slide.shapes._spTree}
+        import slide_compliance
+        if all(engine.text_of(e) in present for e in slide_compliance.authored_layout_text(slide)):return
+        super()._promote_layout_text(slide,n)
+
     def corners(self):
         # A fully rounded square is a circle (letter and step badges): keep it one.
         import slide_repairs
@@ -182,7 +235,9 @@ def apply(source,output,remove=None,template_plan=None):
     roles.update({n:item['role'] for n,item in plan.items()})
     if any(role not in RULES.get('allowed_slide_roles', ['cover','content','section','closing']) for role in roles.values()):
         raise ValueError('This brand has no approved family for a source slide role. Inspect its fallback policy before proceeding.')
+    dropped=compliance.drop_empty_placeholders(prs)
     compliance.materialize_font_sizes(prs)
+    statements={i:compliance.sid(el) for i,slide in enumerate(prs.slides,1) if roles[i]=='content' and i not in plan and (el:=compliance.is_statement(slide)) is not None}
     compliance.preserve_layout_text(prs,roles)
     compliance.preserve_sidebar_layouts(prs,roles)
     title_ids={i:compliance.sid(h) for i,slide in enumerate(prs.slides,1) if (h:=compliance.heading(slide)) is not None}
@@ -190,18 +245,22 @@ def apply(source,output,remove=None,template_plan=None):
     # weight by not treating it as the heading (such a slide has no heading of its own).
     canvas=960*12700/prs.slide_width
     statistics=[i for i,slide in enumerate(prs.slides,1) if roles[i]=='content' and (h:=compliance.heading(slide)) is not None and compliance.is_statistic(h,canvas)]
-    for i in statistics:del title_ids[i]
+    for i in {*statistics,*statements}:title_ids.pop(i,None)
     # A subtitle placeholder holding several paragraphs or a long passage is body content (the
     # "Big Quote" layout keeps its quote and attribution there), not the one-line brand subtitle.
     def one_liner(el):
         paragraphs=[p for p in el.iter(engine.A+'p') if engine.text_of(p).strip()]
         return len(paragraphs)<=1 and len(engine.text_of(el).split())<=30
     subtitle_ids={i:compliance.sid(el) for i,slide in enumerate(prs.slides,1) for el in slide.shapes._spTree
-                  if engine.ph_type(el)=='subTitle' and one_liner(el)}
+                  if engine.ph_type(el)=='subTitle' and one_liner(el) and i not in statements}
+    for i,slide in enumerate(prs.slides,1):
+        if roles[i]=='content' and i in title_ids and i not in subtitle_ids:
+            el=compliance.subtitle_below(slide,compliance.shape_with(slide.shapes._spTree,title_ids[i]))
+            if el is not None:subtitle_ids[i]=compliance.sid(el)
     for n,item in plan.items():
         title_ids[n]=str(item['title'])
         if item.get('subtitle') is not None:subtitle_ids[n]=str(item['subtitle'])
-    before=snapshot(prs)
+    before=snapshot(prs);covered=compliance.hidden_text(prs)
     original_title_colors={}
     for n,slide in enumerate(prs.slides,1):
         h=compliance.heading(slide)
@@ -228,6 +287,7 @@ def apply(source,output,remove=None,template_plan=None):
     restyler=Restyler(prs,profile,'light',spec,str(PROFILE),{'remove':remove,'_src':str(source)})
     restyler.title_ids=title_ids
     if statistics:restyler.report['statistic_titles_preserved']+=len(statistics)
+    if dropped:restyler.report['empty_placeholders_removed']+=dropped
     restyler.run(roles)
     finish_styles(prs,restyler,roles,protected,title_ids)
     # Transparent content images were designed for a dark backing. Mapping that
@@ -238,6 +298,7 @@ def apply(source,output,remove=None,template_plan=None):
     prs=compliance.attach_template(prs,roles,restyler.report)
     shadowless=[]
     compliance.visual_rules(prs,roles,title_ids,restyler.report,subtitle_ids,shadowless)
+    compliance.place_statements(prs,statements,restyler.report)
     # Repair what the identity pass itself would damage: shapes that vanish without their
     # shadow, and a subtitle pushed away from its title.
     import slide_repairs
@@ -260,6 +321,7 @@ def apply(source,output,remove=None,template_plan=None):
                 restyler._fix_runs(body,bg,title=False,slide=n)
                 # Brand rules prohibit white on bright cyan/cobalt even at large sizes.
                 for rp in engine.run_props(body):
+                    if rp.find(engine.A+'highlight') is not None:continue  # judged on its highlight
                     fill=rp.find(engine.A+'solidFill/'+engine.A+'srgbClr')
                     if fill is not None and fill.get('val','').lower()=='ffffff' and engine.contrast('ffffff',bg)<4.5:
                         restyler._run_color(rp,'#000000');restyler.report['light_fill_contrast_fixed']+=1
@@ -267,7 +329,10 @@ def apply(source,output,remove=None,template_plan=None):
                 # Keep known source contrast on photographs; pixels cannot be audited as a solid fill.
                 compliance.style_text(el,color=original_title_colors[n])
                 restyler.report['photo_title_colors_retained']+=1
+    compliance.tag_titles(prs,roles,{**title_ids,**statements},restyler.report)
     after=snapshot(prs)
+    for i,(was,now) in enumerate(zip(covered,compliance.hidden_text(prs)),1):
+        if now-was:raise ValueError(f"Formatting left text hidden behind a shape on slide {i} (shape {', '.join(sorted(now-was))}); refusing output.")
     for i,(left,right) in enumerate(zip(before,after),1):
         for sid,value in left.items():
             if sid in restyler.allowed_removals[i]:continue
@@ -291,7 +356,7 @@ def apply(source,output,remove=None,template_plan=None):
         slide['issues']=[x for x in slide['issues'] if x['type']!='no_brand_chrome']
     audit['summary']=dict(__import__('collections').Counter(x['type'] for slide in audit['slides'] for x in slide['issues']))
     audit['pass']=not any(x['type'] not in ('title_case',) for slide in audit['slides'] for x in slide['issues'])
-    rules_report=compliance.audit(prs,roles,title_ids,restyler.report)
+    rules_report=compliance.audit(prs,roles,title_ids,restyler.report,subtitle_ids,statements)
     if template_expected:rules_report['template_expectations']=template_expected
     rules_report['template_plan_applied']=sorted(plan)
     rules_report['exact_template_match']=False  # native visual and role review are still required

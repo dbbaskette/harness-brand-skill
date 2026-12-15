@@ -43,7 +43,20 @@ Options include `--account`, `--folder`, `--name`, `--template-plan`, `--icon-ma
 Default output name is `<original>-branded`. Icon search and inspected replacement
 use `rebrand icons --brand ID ...`; read the selected profile's icon reference.
 
+## What the worker keeps and reports
+
+The worker refuses a deck rather than deliver text hidden behind a shape. A title or
+subtitle too long for the brand size keeps the brand's position at a smaller standard
+size and one line, reported as `title_size` or `subtitle_size`; when a quarter or more
+of the subtitles are too long, the whole deck uses the smaller size. White text keeps a
+fill that carries it, code keeps a code font unless the brand's profile says otherwise, and a link that
+is a button's whole label moves to the button, because Google recolours links in text.
+Old-brand artwork inside a content picture is left for the author: name it in the report.
+
 ## Review and report
+
+In every page pair, check the corners and header row first: badge numbers and labels,
+buttons, subtitle wrapping, title alignment across slides, and the closing slide.
 
 Read `report.md` and `result.json` in the reported private run folder. Compare
 source and branded renders, verify business content, and inspect the returned
