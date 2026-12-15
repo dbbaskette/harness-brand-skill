@@ -40,7 +40,7 @@ class Header(unittest.TestCase):
         self.assertEqual([round(v) for v in c[:2]],[40,72])
 
     def test_a_title_too_long_for_the_brand_size_still_takes_its_place(self):
-        words='The vegetable garden behind the old school has grown by quite a bit'
+        words='The vegetable garden behind our old school has grown by some way'   # over 880 at 30 and under it at 28, with the Mac's font or the estimate
         p=F.deck();s=F.titled(p,words,'Short line');F.panel(s,(60,130,300,200),'E2E8F0')
         self.assertGreater(C.text_width(words,30),880);self.assertLess(C.text_width(words,28),880)
         out,report=F.rebrand(p);_,title,b=F.find(out.slides[0],'The vegetable')

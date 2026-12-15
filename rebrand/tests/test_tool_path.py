@@ -37,10 +37,10 @@ class ToolPath(unittest.TestCase):
         self.assertEqual(T.with_bundle('/usr/bin',prefix=Path('/usr'),home=self.home),'/usr/bin')
 
     def test_a_shortcut_started_with_a_bare_path_finds_poppler_and_gcloud(self):
-        made=bundle(self.home/T.USUAL)
+        made=bundle(self.home/T.USUAL);bare=self.home/'bare';bare.mkdir()   # /usr/bin may hold the machine's own gcloud
         for module in ('brand','render'):
             found=subprocess.run([sys.executable,'-B','-c',f'import sys,shutil;sys.path.insert(0,{str(SCRIPTS)!r});import {module}\nfor n in ("pdftoppm","pdftotext","gcloud"):print(shutil.which(n))'],
-                                 env={'HOME':str(self.home),'PATH':'/usr/bin:/bin'},capture_output=True,text=True)
+                                 env={'HOME':str(self.home),'PATH':str(bare)},capture_output=True,text=True)
             self.assertEqual(found.stdout.split('\n')[:3],[str(made/'bin'/n) for n in ('pdftoppm','pdftotext','gcloud')],found.stderr)
 
 
