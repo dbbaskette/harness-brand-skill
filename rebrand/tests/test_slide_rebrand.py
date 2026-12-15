@@ -150,6 +150,186 @@ class Roles(unittest.TestCase):
         self.assertEqual(el.find('.//{*}bodyPr').get('anchor'),'ctr')
 
 
+def words_on(slide):return [E.text_of(el) for el,_ in F.leaves(slide) if E.text_of(el) and not E.shape_name(el).startswith('brand:')]
+def pictures(slide):return [b for el,b in F.leaves(slide) if el.tag==E.P+'pic']
+def removed(report):return [(e['slide'],e['kind'],e['text']) for e in report['compliance'].get('removed',[])]
+def fills(table):return [[(f[0].get('val') if (f:=c._tc.find('{*}tcPr/{*}solidFill')) is not None else None) for c in row.cells] for row in table.rows]
+
+
+class Pictures(unittest.TestCase):
+    def test_a_full_width_picture_is_content_unless_it_repeats(self):
+        p=F.deck();s=F.titled(p,'Greenhouse layout');s.shapes.add_picture(F.picture(1280,620),0,Pt(75),Pt(960),Pt(465))
+        for i in range(2):t=F.titled(p,f'Bed {i}');t.shapes.add_picture(F.picture(colour='#ddccbb'),0,0,Pt(960),Pt(540))
+        out,report=F.rebrand(p)
+        self.assertEqual([len(pictures(x)) for x in out.slides],[1,0,0])
+        self.assertEqual([(n,k) for n,k,_ in removed(report)],[(2,'picture'),(3,'picture')])
+        self.assertIn('picture kept',[r['change'] for r in report['compliance']['layout_repairs']])
+
+    def test_a_picture_background_stays_behind_the_words(self):
+        p=F.deck();s=F.titled(p,'Harbour at night');F.text(s,'Boats come in before dusk',(40,120,500,30),16,'FFFFFF');F.background(s,F.picture(colour='#0b2233',circle=None))
+        F.background(F.blank(p),F.picture())
+        for i in range(2):F.background(F.titled(p,f'Bed {i}'),F.picture(colour='#ddccbb'))
+        out,report=F.rebrand(p)
+        self.assertEqual([pictures(x) for x in out.slides],[[[0,0,960,540]],[[0,0,960,540]],[],[]])
+        slide=out.slides[0];self.assertEqual(F.leaves(slide)[0][0].tag,E.P+'pic')
+        for words in ('Harbour','Boats'):self.assertEqual(F.runs(F.find(slide,words)[1])[0][2],'ffffff')
+        self.assertEqual(removed(report),[(3,'picture','background picture'),(4,'picture','background picture')])
+
+    def test_words_on_a_full_picture_keep_their_place(self):
+        p=F.deck();s=p.slides.add_slide(F.layout(p,'Title Slide'));s.shapes.title.text='Harbour';s.placeholders[1].text='Winter'
+        F.box(s.shapes.title,500,400,300,50);F.box(s.placeholders[1],500,460,300,30);F.background(s,F.picture())
+        out,report=F.rebrand(p);self.assertEqual(report['compliance']['roles']['1'],'cover')
+        self.assertEqual([[round(v) for v in F.find(out.slides[0],w)[2]] for w in ('Harbour','Winter')],[[500,400,300,50],[500,460,300,30]])
+
+    def test_words_no_colour_can_read_on_a_background_are_refused(self):
+        from PIL import Image
+        import io
+        stripes=Image.new('RGB',(1280,720),'white');stripes.paste('black',(0,0,1280,720))
+        for x in range(0,1280,80):stripes.paste('white',(x,0,x+40,720))
+        data=io.BytesIO();stripes.save(data,'PNG');data.seek(0)
+        p=F.deck();F.background(F.titled(p,'A title right across the stripes of the awning'),data)
+        with self.assertRaisesRegex(ValueError,'background picture on slide 1'):F.rebrand(p)
+
+
+class Tables(unittest.TestCase):
+    def test_a_status_colour_survives_in_its_cell(self):
+        p=F.deck();s=F.titled(p,'Beds')
+        F.table(s,[['Bed','State'],['Roses',''],['Beans','late'],['Herbs','']],(40,110,600,200),{(1,1):'5FAE1A',(2,1):'C01030',(3,1):'5FAE1A'})
+        out,_=F.rebrand(p);table=next(x for x in out.slides[0].shapes if x.has_table).table
+        self.assertEqual([row[1] for row in fills(table)][1:],['5FAE1A','C01030','5FAE1A'])
+        self.assertEqual(len({row[0] for row in fills(table)[:2]}),2)
+        self.assertEqual(F.runs(table.cell(2,1)._tc)[0][2],'ffffff')
+
+    def test_status_colours_that_map_to_one_brand_colour_stay_apart(self):
+        p=F.deck();s=F.titled(p,'Beds');F.table(s,[['Bed','State'],['Roses',''],['Beans','']],(40,110,600,200),{(1,1):'EA4335',(2,1):'C01030'})
+        out,_=F.rebrand(p);table=next(x for x in out.slides[0].shapes if x.has_table).table
+        self.assertEqual([row[1] for row in fills(table)][1:],['EA4335','C01030'])
+
+    def test_a_table_without_a_header_gets_none(self):
+        p=F.deck();s=F.titled(p,'Plot');F.table(s,[['Region','North'],['Owner','Ana'],['Size','40 m2']],(40,110,400,120),None,False);F.table(s,[['Remember to water']],(500,110,400,40),{(0,0):'E9ECEF'},False)
+        out,_=F.rebrand(p);first,note=[x.table for x in out.slides[0].shapes if x.has_table]
+        navy=F.PALETTE['navy'].lstrip('#').upper();self.assertNotIn(navy,[f.upper() for row in fills(first) for f in row]);self.assertEqual(fills(note),[['E9ECEF']])
+
+
+class Numbers(unittest.TestCase):
+    def test_numbers_of_a_list_are_not_page_numbers(self):
+        p=F.deck();s=F.titled(p,'Agenda')
+        for i in range(6):F.text(s,str(i+1),(44,100+i*68,40,40),28);F.text(s,f'Topic {i+1}',(100,100+i*68,600,40),20)
+        out,report=F.rebrand(p);self.assertEqual([w for w in words_on(out.slides[0]) if w.isdigit()],list('123456'));self.assertEqual(removed(report),[])
+
+    def test_a_number_that_follows_the_slides_is_replaced(self):
+        p=F.deck()
+        for i in range(3):F.text(F.titled(p,'Rows'),str(i+1),(900,505,40,20),9)
+        s=F.titled(p,'One figure');F.text(s,'40',(900,505,40,20),9)
+        out,report=F.rebrand(p);self.assertEqual([[w for w in words_on(x) if w.isdigit()] for x in out.slides],[[],[],[],['40']])
+        self.assertEqual(removed(report),[(n,'page number',str(n)) for n in (1,2,3)])
+
+
+class Footers(unittest.TestCase):
+    def test_only_the_line_that_repeats_goes(self):
+        p=F.deck()
+        for i in range(3):F.placeholder(F.text(F.titled(p,'Rows'),'© Old Co. Confidential',(300,505,400,20),9),'ftr',11)
+        s=F.titled(p,'Market');F.placeholder(F.text(s,'Source: © Seed Review 2026, p. 12',(300,505,400,20),9),'ftr',11);F.placeholder(F.text(s,'Draft of 14 May',(40,505,200,20),9),'dt',10)
+        out,report=F.rebrand(p)
+        self.assertEqual([words_on(x) for x in out.slides][0],['Rows'])
+        self.assertLessEqual({'Source: © Seed Review 2026, p. 12','Draft of 14 May'},set(words_on(out.slides[3])))
+        self.assertEqual(removed(report),[(n,'footer','© Old Co. Confidential') for n in (1,2,3)])
+
+    def test_a_timeline_at_the_bottom_stays(self):
+        p=F.deck();s=F.titled(p,'Seasons');F.panel(s,(0,500,960,40),'10204A');F.text(s,'Spring',(60,508,100,24),12,'FFFFFF');F.text(s,'Autumn',(500,508,100,24),12,'FFFFFF')
+        s=F.titled(p,'Arrow');F.panel(s,(0,500,960,40),'10204A',MSO_SHAPE.RIGHT_ARROW)
+        s=F.titled(p,'Bar');F.panel(s,(0,500,960,40),'10204A')
+        out,report=F.rebrand(p);bands=lambda x:[b for el,b in F.leaves(x) if b and b[2]>800 and b[3]<50 and not E.text_of(el) and el.tag==E.P+'sp']
+        self.assertEqual([len(bands(x)) for x in out.slides],[1,1,0]);self.assertEqual([k for _,k,_ in removed(report)],['artwork'])
+
+    def test_the_report_never_says_verified_over_removed_words(self):
+        import json,tempfile,reporting
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            module=reporting.ASSET_VERSION;reporting.ASSET_VERSION={'sha256':'0'}
+            try:
+                reporting.save({'status':'branded','local_content_verified':True,'compliance':{'removed':[{'slide':n,'shape_id':'4','kind':'footer','text':'© Old Co.'} for n in (1,2)]}},folder)
+                said=(Path(folder)/'report.md').read_text();self.assertNotIn('preservation: verified',said);self.assertIn('| 1, 2 | footer | © Old Co. |',said)
+                reporting.save({'status':'branded','local_content_verified':True,'compliance':{'removed':[{'slide':1,'shape_id':'4','kind':'artwork','text':'Bar'}]}},folder)
+                self.assertIn('Local business content preservation: verified',(Path(folder)/'report.md').read_text())
+            finally:reporting.ASSET_VERSION=module
+
+
+class Titles(unittest.TestCase):
+    def unmoved(self,p,words):
+        out,report=F.rebrand(p);self.assertIn('title',[e['rule'] for e in report['compliance']['exceptions']])
+        self.assertNotIn('1',report['compliance']['titles']);return [[round(v) for v in F.find(out.slides[0],w)[2]] for w in words]
+
+    def test_a_source_note_is_not_a_title(self):
+        p=F.deck();s=F.blank(p);F.table(s,[['a','b'],['c','d']],(40,90,880,300));F.text(s,'Source: garden survey, n=412',(40,470,500,16),10)
+        self.assertEqual(self.unmoved(p,['Source']),[[40,470,500,16]])
+
+    def test_column_heads_are_not_titles(self):
+        p=F.deck();s=F.blank(p)
+        for i,w in enumerate(('Dig','Sow','Reap')):F.text(s,w,(50+i*300,40,200,30),20,bold=True)
+        self.assertEqual(self.unmoved(p,['Dig','Sow','Reap']),[[50+i*300,40,200,30] for i in range(3)])
+
+    def test_a_figure_under_the_title_is_not_the_title(self):
+        p=F.deck();s=F.blank(p);F.text(s,'Harvest this year',(40,24,800,36),24);F.text(s,'4x larger',(40,84,280,70),48);F.text(s,'12 beds',(340,84,280,70),48)
+        self.assertEqual(self.unmoved(p,['4x larger','12 beds']),[[40,84,280,70],[340,84,280,70]])
+
+
+class Fit(unittest.TestCase):
+    def columns(self,p):
+        s=F.titled(p,'Three phases')
+        for i,w in enumerate(('Dig','Sow','Reap')):
+            x=20+i*310;F.panel(s,(x,76,300,28),'10204A');F.text(s,w,(x,74,300,32),16,'FFFFFF',True);F.panel(s,(x,108,300,395),'E9ECEF')
+        return s
+
+    def test_heads_stay_with_their_columns(self):
+        p=F.deck();self.columns(p);out,_=F.rebrand(p);slide=out.slides[0]
+        bands=[b for el,b in F.leaves(slide) if b and round(b[3])==27 and not E.text_of(el)]
+        self.assertEqual([round(F.find(slide,w)[2][0]-b[0]) for w,b in zip(('Dig','Sow','Reap'),bands)],[0,0,0])
+
+    def test_a_fit_that_hides_words_is_undone_on_that_slide_only(self):
+        p=F.deck();self.columns(p);F.titled(p,'Second');real=C.covered_words;calls=[]
+        def covered(tree,scheme):
+            calls.append(1);return real(tree,scheme)|({'99'} if any(E.shape_name(e)=='Brand content fit' for e in tree) else set())
+        C.covered_words=covered
+        try:
+            install=C.hidden_text;C.hidden_text=lambda prs:[set() for _ in prs.slides]
+            try:out,report=F.rebrand(p)
+            finally:C.hidden_text=install
+        finally:C.covered_words=real
+        self.assertEqual(round(F.find(out.slides[0],'Dig')[2][0]),20);self.assertEqual(len(out.slides),2)
+        self.assertIn('content not fitted to the margins',[r['change'] for r in report['compliance']['layout_repairs']])
+
+
+class TwoLines(unittest.TestCase):
+    LINE='The beds along the south wall carry twice as much fruit as those in the shade, so we plant there first and move the rest next year'
+    def test_the_subtitle_stays_clear_of_a_two_line_title(self):
+        p=F.deck();s=F.titled(p,self.LINE);F.box(s.shapes.title,40,24,880,70);F.placeholder(F.text(s,'Figures from three summers',(40,92,880,20),16),'subTitle',1);F.panel(s,(40,112,880,340),'E9ECEF')
+        out,_=F.rebrand(p);slide=out.slides[0];title=F.find(slide,'The beds');sub=F.find(slide,'Figures')[2]
+        size=F.runs(title[1])[0][1];self.assertGreater(C.text_width(self.LINE,size),title[2][2])
+        self.assertGreaterEqual(sub[1],title[2][1]+2*size*1.2);self.assertLessEqual(sub[1]+sub[3],112)
+
+    def test_full_width_characters_are_one_em_wide(self):
+        self.assertAlmostEqual(C.text_width('園'*10,30),300,delta=1)
+
+
+class Canvas(unittest.TestCase):
+    def test_a_four_by_three_slide_is_scaled_evenly_and_centred(self):
+        from pptx import Presentation
+        p=Presentation();p.slide_width,p.slide_height=Pt(720),Pt(540);s=F.titled(p,'Four by three');F.box(s.shapes.title,36,24,648,50)
+        s.shapes.add_picture(F.picture(400,400),Pt(60),Pt(120),Pt(200),Pt(200));F.panel(s,(300,120,200,200),'0A5C9A',MSO_SHAPE.OVAL,'Circle')
+        out,_=F.rebrand(p);slide=out.slides[0]
+        self.assertEqual([round(v) for v in pictures(slide)[0]],[180,120,200,200]);self.assertEqual([round(v) for v in F.find(slide,'Circle')[2]],[420,120,200,200])
+
+
+class Ends(unittest.TestCase):
+    def test_a_presenter_line_keeps_a_cover_a_cover_and_an_address_a_closing(self):
+        p=F.deck();s=p.slides.add_slide(F.layout(p,'Title Slide'));s.shapes.title.text='Garden plan';s.placeholders[1].text='What we grow';F.text(s,'Ana Lopez, May 2026',(80,400,400,24),14)
+        F.titled(p,'Middle');s=p.slides.add_slide(F.layout(p,'Title Slide'));s.shapes.title.text='Thank you';s.placeholders[1].text='ana@example.com'
+        out,report=F.rebrand(p);self.assertEqual(report['compliance']['roles'],{'1':'cover','2':'content','3':'closing'})
+        _,_,line=F.find(out.slides[0],'Ana');_,_,sub=F.find(out.slides[0],'What we');self.assertEqual(round(line[0]),round(sub[0]));self.assertGreaterEqual(line[1],sub[1]+sub[3])
+        _,_,mail=F.find(out.slides[2],'ana@');_,_,head=F.find(out.slides[2],'Thank');self.assertGreaterEqual(mail[1],head[1]+head[3])
+
+
 class Guard(unittest.TestCase):
     def test_text_hidden_by_formatting_is_refused(self):
         p=F.deck();s=F.titled(p,'Layers');F.panel(s,(60,130,300,60),'10204A');F.text(s,'On top',(80,140,200,30),14,'FFFFFF')

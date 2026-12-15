@@ -6,12 +6,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHIPPED, install, sharedRoot } from '../scripts/lib/install.mjs';
 import { findSlides } from '../scripts/lib/worker/slides.mjs';
+import { writeZip } from '../scripts/lib/zip.mjs';
 import { makeBrands } from './fixtures/pack.mjs';
 import { makeSlidesRuntime, updateSlidesRuntime } from './fixtures/slides-runtime.mjs';
 
@@ -319,6 +320,75 @@ test('work saved under one installed version carries on under the next, with the
   assert.match(through.stdout.trim().split('\n').at(-1), /^Harness Brand 1\.5\.0 is installed for Claude Code, Codex\.$/);
   assert.equal(folders(join(shared, 'versions')).length, 1);
   assert.equal(run(cli, 'version').stdout, 'Harness Brand 1.5.0\n');
+});
+
+/** A wheel with stand-ins for the four packages the rebranding worker loads, so that setup runs pip without a network. */
+function makeWheel() {
+  const info = 'worker_stand_in-1.0.0.dist-info';
+  const files = { 'pptx.py': '', 'docx.py': '', 'lxml/__init__.py': '', 'lxml/etree.py': '', 'PIL/__init__.py': '', 'PIL/Image.py': '',
+    [`${info}/METADATA`]: 'Metadata-Version: 2.1\nName: worker-stand-in\nVersion: 1.0.0\n',
+    [`${info}/WHEEL`]: 'Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n' };
+  const record = [...Object.keys(files), `${info}/RECORD`].map((name) => `${name},,\n`).join('');
+  const wheel = join(temp('hb-wheel-'), 'worker_stand_in-1.0.0-py3-none-any.whl');
+  writeFileSync(wheel, writeZip(Object.entries({ ...files, [`${info}/RECORD`]: record }).map(([name, text]) => [name, Buffer.from(text)])));
+  return wheel;
+}
+
+test('an update whose rebranding cannot be set up leaves the earlier version working, and an older release is refused', { skip: PYTHON === null && 'needs Python 3.11' }, () => {
+  const home = temp('hb-home-');
+  const shared = sharedRoot({ home });
+  const current = join(shared, 'current');
+  const cli = join(current, 'scripts', 'harness-brand.mjs');
+  const { brands } = makeBrands();
+  withProfile(brands);
+  const wheel = makeWheel();
+  const env = { HOME: home, HARNESS_BRAND_DATA: brands, BRAND_PYTHON: PYTHON, PIP_NO_INDEX: '1' };
+  const update = (version, requirement, ...args) => {
+    const release = makeRelease(version);
+    writeFileSync(join(release, 'rebrand', 'requirements.txt'), `${requirement}\n`);
+    return node(env, join(release, 'scripts', 'install-skill.mjs'), ...args);
+  };
+  const works = (version) => {
+    assert.equal(node(env, cli, 'version').stdout, `Harness Brand ${version}\n`);
+    assert.equal(folders(join(shared, 'versions')).length, 1, 'one version folder is left');
+    assert.equal(json(node(env, cli, 'rebrand', 'status', '--brand', 'example')).brand, 'example');
+    for (const skills of ['.claude', '.codex']) {
+      const shortcut = join(home, skills, 'skills', 'example-brand');
+      assert.equal(readlinkSync(shortcut), join(current, 'brand-skills', 'example-brand'));
+      assert.match(readFileSync(join(shortcut, 'SKILL.md'), 'utf8'), /Example Co brand/);
+      assert.ok(existsSync(join(shortcut, '.venv', 'bin', 'python3')));
+    }
+  };
+  const first = update('1.4.0', wheel);
+  assert.equal(first.status, 0, first.stderr);
+  works('1.4.0');
+
+  const failed = update('1.5.0', join(home, 'missing-1.0.0-py3-none-any.whl'));
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Rebranding could not be set up for Harness Brand .*Nothing was installed; Harness Brand 1\.4\.0 is still in use as it was\./);
+  works('1.4.0');
+
+  // A shortcut name that someone else's folder now holds is found before anything is switched, too.
+  const link = join(home, '.codex', 'skills', 'example-brand');
+  renameSync(link, `${link}.aside`);
+  mkdirSync(link);
+  const blocked = update('1.5.0', wheel);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /example-brand already exists\..*Harness Brand 1\.4\.0 is still in use as it was\./);
+  rmdirSync(link);
+  renameSync(`${link}.aside`, link);
+  works('1.4.0');
+
+  const second = update('1.5.0', wheel);
+  assert.equal(second.status, 0, second.stderr);
+  works('1.5.0');
+
+  const older = update('1.4.0', wheel);
+  assert.equal(older.status, 1);
+  assert.match(older.stderr, /Harness Brand 1\.5\.0 is installed, and this is the older 1\.4\.0\. Nothing was installed; rerun with --replace/);
+  works('1.5.0');
+  assert.equal(update('1.4.0', wheel, '--replace').status, 0);
+  works('1.4.0');
 });
 
 test('work saved before 1.4.0, which names a version folder, is carried on with commands that work', () => {

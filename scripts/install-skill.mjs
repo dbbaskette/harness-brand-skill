@@ -3,13 +3,13 @@
 // repository's main branch. Never prompts.
 // --research is accepted, as Marketing Studio's installers pass it, and nothing is done with it.
 import { existsSync, realpathSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { install, plan } from './lib/install.mjs';
+import { install, installedVersion, plan } from './lib/install.mjs';
 import { checkedData, findData } from './lib/worker/brands.mjs';
 import { findSlides } from './lib/worker/slides.mjs';
-import { profiles } from './rebrand.mjs';
+import { installShortcuts, profiles, setUpRuntime } from './rebrand.mjs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { VERSION } from './version.mjs';
@@ -41,17 +41,30 @@ export function run(args, { confirm, askData } = {}) {
     for (const step of plan(source)) console.log(`${step.label}: ${step.action}${step.reason ? ` (${step.reason})` : ''} at ${step.root}`);
     return 0;
   }
+  // The rebranding runtime, its brand snapshots and the brand shortcuts live with the installed copy, so each
+  // install sets them up for the copy it installs: an update before it takes over, so that one that cannot be set
+  // up leaves the earlier version working; a first install afterwards, so that authoring works either way.
+  const brands = values.rebrand === 'auto' && checked ? profiles(checked.folder) : [];
+  const updating = brands.length > 0 && installedVersion() !== null;
+  const replace = values['replace-brand-shortcuts'];
+  const ready = (each) => {
+    try { each(); } catch (error) { throw new Error(`Rebranding could not be set up for Harness Brand ${VERSION}. ${error.message}`); }
+  };
   // `runtime` is <shared>/current: what is run from here on, and the only path that is printed.
-  const { steps, runtime, shortcuts } = install(source, { replace: values.replace, data: checked?.folder, replaceData });
+  const { steps, runtime, shortcuts } = install(source, { replace: values.replace, data: checked?.folder, replaceData, ...(updating && {
+    prepare: (root, address) => ready(() => {
+      setUpRuntime(root, checked.folder);
+      installShortcuts(brands, { replace, root, address, shared: dirname(address) });
+    }),
+    activate: (root) => ready(() => installShortcuts(brands, { replace, root, shared: dirname(root) })),
+  }) });
   if (replaceData && process.env.HARNESS_BRAND_DATA) {
     console.log('HARNESS_BRAND_DATA is set in this shell and overrides the saved folder. Unset it to use the saved choice.');
   }
   const command = join(runtime, 'scripts', 'harness-brand.mjs');
-  // The rebranding runtime, its brand snapshots and the brand shortcuts live with the installed
-  // copy, so each install sets them up again for the copy it just installed.
-  if (values.rebrand === 'auto' && checked && profiles(checked.folder).length) {
+  if (brands.length && !updating) {
     const setup = spawnSync(process.execPath, [command, '--data', checked.folder,
-      'rebrand', 'setup', ...(values['replace-brand-shortcuts'] ? ['--replace-brand-shortcuts'] : [])], { stdio: 'inherit' });
+      'rebrand', 'setup', ...(replace ? ['--replace-brand-shortcuts'] : [])], { stdio: 'inherit' });
     if (setup.error || setup.status !== 0) throw new Error(`Harness Brand is installed, but rebranding setup is incomplete. Resolve the reported problem and run it again: node "${command}" rebrand setup`);
   }
   const unset = [...new Set(shortcuts.filter((link) => !existsSync(link)).map((link) => basename(link)))];

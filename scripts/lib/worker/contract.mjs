@@ -10,7 +10,7 @@ import { deckFor } from './icons.mjs';
 import { slidesModule } from './slides.mjs';
 
 const TONE = 'unspecified; use supplied organization rules, never infer tone from visual identity';
-const LOOK = 'Before the first build of a new deck or full rework, build one representative content slide in two or three of these directions, render each natively and let the user pick. The pick is the deck\'s direction. Skip only when the caller supplies an approved direction for this deck. A sample settles color meaning and treatment, never one layout for every slide.';
+const LOOK = 'For a new deck or full rework, run Harness Brand\'s `look samples` on the approved outline, show the rendered samples, and record the person\'s pick with `look choose`. The pick is the deck\'s direction. Skip this only when the caller supplies an approved direction for this deck. A sample settles color meaning and treatment, never one layout for every slide.';
 const fillsText = (tints) => `Fill colors come only from roles, and the contract exports design.slides.fills: {tints: ${tints}}. Light card fills are the neutral panel role;${tints ? '' : ' brand colors are never tinted, lightened or made transparent.'} Meaning colors fill whole cards, bands and badges, or tag a neutral card with a bar strip; the engine picks white or dark text for contrast. Status colors mark a badge, strip or small card, never a large panel.`;
 // Commands a worker is told to run name this installed command and the brands folder in full,
 // since a worker has neither harness-brand on its PATH nor HARNESS_BRAND_DATA. The command is

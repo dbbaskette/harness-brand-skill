@@ -5,14 +5,17 @@ its title and subtitle go to the cover and running head, and its headings, parag
 tables, pictures, links and footnotes replace the template's sample copy, each set in the
 template's own style. Source formatting other than bold, italic, underline, strike and
 super/subscript is dropped: the template decides how things look. Nothing is reworded, and the
-result is refused if any block of text, link, picture or footnote went missing."""
+result is refused if any block of text, link, picture, equation or note went missing. What a
+template has no place for (the source's own headers and footers, text boxes, charts, comments) is
+listed as not carried. A source with unresolved tracked changes is refused."""
 from __future__ import annotations
-import copy,datetime,io,posixpath,re,zipfile
+import collections,copy,datetime,io,posixpath,re,zipfile,zlib
 from lxml import etree
 
 NS={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
     'wp':'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing','a':'http://schemas.openxmlformats.org/drawingml/2006/main',
     'pic':'http://schemas.openxmlformats.org/drawingml/2006/picture','mc':'http://schemas.openxmlformats.org/markup-compatibility/2006'}
+M='{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 W,R,WP,A='{%s}'%NS['w'],'{%s}'%NS['r'],'{%s}'%NS['wp'],'{%s}'%NS['a']
 REL='http://schemas.openxmlformats.org/package/2006/relationships'
 IMAGE='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'
@@ -25,17 +28,74 @@ class TemplateError(ValueError):pass
 
 
 def unpack(data):
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        if sum(i.file_size for i in z.infolist())>400_000_000:raise TemplateError('Document is too large.')
-        return {i.filename:z.read(i) for i in z.infolist()},[i.filename for i in z.infolist()]
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if sum(i.file_size for i in z.infolist())>400_000_000:raise TemplateError('Document is too large.')
+            return {i.filename:z.read(i) for i in z.infolist()},[i.filename for i in z.infolist()]
+    except (zipfile.BadZipFile,zlib.error,EOFError):raise TemplateError('The file is damaged or is not a Word document, so it cannot be read.') from None
+
+
+def parse(raw):
+    try:return etree.fromstring(raw)
+    except etree.XMLSyntaxError:raise TemplateError('The Word file is damaged: part of it cannot be read.') from None
 
 
 PRIVATE=re.compile('[\ue000-\uf8ff]')   # private-use marks: Google Docs wraps a code block in them; they are not words
 MONO=re.compile(r'mono|courier|consolas|menlo|source code|fira code',re.I)
 
 
+def inside(node,tag,stop=()):
+    """Descendants with this tag, not looking into `stop` elements, in document order."""
+    for child in node:
+        if child.tag==tag:yield child
+        if child.tag not in stop:yield from inside(child,tag,stop)
+
+
 def text_of(el):
-    return PRIVATE.sub('',''.join(t.text or '' for t in el.iter(W+'t')))
+    """The words of a paragraph or table. A text box floating over it has its own: see box_words."""
+    return PRIVATE.sub('',''.join(t.text or '' for t in ([el] if el.tag==W+'t' else inside(el,W+'t',(W+'txbxContent',)))))
+
+
+def paragraphs_of(el):
+    return inside(el,W+'p',(W+'txbxContent',))
+
+
+def box_words(el):
+    """The words of each text box in el. Word stores a box twice, for new and old readers."""
+    return list(dict.fromkeys(words for box in el.iter(W+'txbxContent') if (words:=' '.join(' '.join(text_of(p).split()) for p in box.iter(W+'p')).strip())))
+
+
+def equations_of(el):
+    """What each equation says, as its letters in order."""
+    return [''.join(t.text or '' for t in found.iter(M+'t')) for found in inside(el,M+'oMath',(M+'oMath',W+'txbxContent'))]
+
+
+def link_uses(doc,rels):
+    """Where each link in the text points, once for every place it is used, fields included."""
+    out=[]
+    for link in doc.iter(W+'hyperlink'):
+        rel=rels.get(link.get(R+'id')) if link.get(R+'id') else None
+        if rel is not None and (text_of(link).strip() or link.find('.//'+W+'drawing') is not None):out.append(rel.get('Target'))
+    for p in doc.iter(W+'p'):
+        for code in [f.get(W+'instr') or '' for f in p.iter(W+'fldSimple')]+[''.join(c.text or '' for c in p.iter(W+'instrText'))]:
+            out+=[target for part in re.split(r'(?=HYPERLINK)',code) if (target:=field_link(part))]
+    return out
+
+
+def field_link(code):
+    """The address a HYPERLINK field points at, or None: another field, or a place in the document."""
+    found=re.match(r'\s*HYPERLINK\s+"([^"]+)"',code)
+    if not found:return None
+    place=re.search(r'\\l\s+"([^"]+)"',code)
+    return found.group(1)+('#'+place.group(1) if place and '#' not in found.group(1) else '')
+
+
+def switched_on(node):
+    return node is not None and node.get(W+'val') not in ('0','false','off')
+
+
+def short(words,limit=80):
+    words=' '.join(words.split());return words if len(words)<=limit else words[:limit].rsplit(' ',1)[0]+'…'
 
 
 def el(tag,**attrs):
@@ -47,7 +107,7 @@ def el(tag,**attrs):
 def rels_of(parts,name):
     path=posixpath.join(posixpath.dirname(name),'_rels',posixpath.basename(name)+'.rels')
     if path not in parts:return {}
-    return {r.get('Id'):r for r in etree.fromstring(parts[path])}
+    return {r.get('Id'):r for r in parse(parts[path])}
 
 
 class Source:
@@ -55,23 +115,63 @@ class Source:
     def __init__(self,data):
         self.parts,_=unpack(data)
         if 'word/document.xml' not in self.parts:raise TemplateError('The source is not a Word document.')
-        self.doc=etree.fromstring(self.parts['word/document.xml']);self.rels=rels_of(self.parts,'word/document.xml')
-        styles=etree.fromstring(self.parts['word/styles.xml']) if 'word/styles.xml' in self.parts else etree.Element(W+'styles')
+        self.doc=parse(self.parts['word/document.xml']);self.rels=rels_of(self.parts,'word/document.xml')
+        styles=parse(self.parts['word/styles.xml']) if 'word/styles.xml' in self.parts else etree.Element(W+'styles')
         self.styles={s.get(W+'styleId'):s for s in styles.iter(W+'style')}
-        self.formats={}
+        self.formats={};self.starts={};self.same={};self.defaults=styles.find(W+'docDefaults')
         if 'word/numbering.xml' in self.parts:
-            numbering=etree.fromstring(self.parts['word/numbering.xml'])
+            numbering=parse(self.parts['word/numbering.xml'])
             abstract={a.get(W+'abstractNumId'):{l.get(W+'ilvl'):(l.find(W+'numFmt').get(W+'val') if l.find(W+'numFmt') is not None else 'bullet') for l in a.iter(W+'lvl')} for a in numbering.iter(W+'abstractNum')}
             for num in numbering.iter(W+'num'):
                 ref=num.find(W+'abstractNumId')
-                if ref is not None:self.formats[num.get(W+'numId')]=abstract.get(ref.get(W+'val'),{})
+                if ref is None:continue
+                ident=num.get(W+'numId');self.formats[ident]=abstract.get(ref.get(W+'val'),{})
+                own={o.get(W+'ilvl'):int(s.get(W+'val')) for o in num.findall(W+'lvlOverride') if (s:=o.find(W+'startOverride')) is not None}
+                first={l.get(W+'ilvl'):int(s.get(W+'val')) for a in numbering.iter(W+'abstractNum') if a.get(W+'abstractNumId')==ref.get(W+'val') for l in a.iter(W+'lvl') if (s:=l.find(W+'start')) is not None}
+                # Lists made from one definition count on from each other unless they say where to start.
+                self.starts[ident]={**first,**own};self.same[ident]=ident if own else 'definition '+ref.get(W+'val')
         size=styles.find(W+'docDefaults/'+W+'rPrDefault/'+W+'rPr/'+W+'sz')
         normal=next((x.find(W+'rPr/'+W+'sz') for x in styles.iter(W+'style') if x.get(W+'default')=='1' and x.get(W+'type')=='paragraph' and x.find(W+'rPr/'+W+'sz') is not None),None)
         self.default_size=int((normal if normal is not None else size).get(W+'val')) if (normal is not None or size is not None) else 22   # half-points
-        self.footnotes={}
-        if 'word/footnotes.xml' in self.parts:
-            for note in etree.fromstring(self.parts['word/footnotes.xml']).iter(W+'footnote'):
-                if note.get(W+'type') is None:self.footnotes[note.get(W+'id')]=note
+        self.footnotes={};changed=[self.doc]
+        for kind in ('footnote','endnote'):   # the templates have no endnotes: they are set as footnotes
+            if f'word/{kind}s.xml' not in self.parts:continue
+            notes=parse(self.parts[f'word/{kind}s.xml']);changed.append(notes)
+            for note in notes.iter(W+kind):
+                if note.get(W+'type') is None:self.footnotes[kind,note.get(W+'id')]=note
+        if any(e.tag in (W+'ins',W+'del',W+'moveFrom',W+'moveTo') for root in changed for e in root.iter()):
+            raise TemplateError('The source contains unresolved tracked changes; accept or reject them in a separate copy first.')
+
+    def note_link(self,note,link):
+        rel=rels_of(self.parts,f'word/{note[0]}s.xml').get(link.get(R+'id'))
+        return rel.get('Target') if rel is not None else None
+
+    def left_behind(self):
+        """What the source has outside its running text, by name: the template has its own furniture."""
+        out=[]
+        for rel in self.rels.values():
+            kind=rel.get('Type','').rsplit('/',1)[-1]
+            if kind not in ('header','footer','comments') or (path:=posixpath.normpath(posixpath.join('word',rel.get('Target','')))) not in self.parts:continue
+            root=parse(self.parts[path])
+            if kind=='comments':
+                if count:=sum(1 for _ in root.iter(W+'comment')):out.append(f'{count} comment'+('s' if count>1 else ''))
+                continue
+            words=' '.join(' '.join(text_of(p).split()) for p in root.iter(W+'p')).strip()
+            if re.sub(r'(?i)\b(page|of)\b|[\d\s/|–-]','',words):out.append(f"the source's {kind} “{short(words)}”")
+        return out
+
+    def property(self,p,path):
+        """A paragraph's own property, or the one its style or the document gives it."""
+        node=p.find(W+'pPr/'+path) if not path.startswith(W+'rPr') else None
+        ref=p.find(W+'pPr/'+W+'pStyle');ident=ref.get(W+'val') if ref is not None else next((i for i,s in self.styles.items() if s.get(W+'default')=='1' and s.get(W+'type')=='paragraph'),None);seen=set()
+        while node is None and ident in self.styles and ident not in seen:
+            seen.add(ident);style=self.styles[ident];node=style.find(path if path.startswith(W+'rPr') else W+'pPr/'+path)
+            based=style.find(W+'basedOn');ident=based.get(W+'val') if based is not None else None
+        if node is None and self.defaults is not None:
+            node=self.defaults.find(W+('rPrDefault/' if path.startswith(W+'rPr') else 'pPrDefault/'+W+'pPr/')+path)
+        return node
+
+    def right_to_left(self,p):return switched_on(self.property(p,W+'bidi'))
 
     def style_name(self,p):
         ref=p.find(W+'pPr/'+W+'pStyle');seen=set()
@@ -106,12 +206,12 @@ class Source:
 class Filler:
     def __init__(self,template,source):
         self.parts,self.order=unpack(template);self.source=Source(source)
-        self.doc=etree.fromstring(self.parts['word/document.xml']);self.body=self.doc.find(W+'body')
-        rels_path='word/_rels/document.xml.rels';self.rels=etree.fromstring(self.parts[rels_path])
+        self.doc=parse(self.parts['word/document.xml']);self.body=self.doc.find(W+'body')
+        rels_path='word/_rels/document.xml.rels';self.rels=parse(self.parts[rels_path])
         self.next_rel=max([int(m.group(1)) for r in self.rels if (m:=re.fullmatch(r'rId(\d+)',r.get('Id','')))]+[0])+1
-        styles=etree.fromstring(self.parts['word/styles.xml']);self.styles={s.get(W+'styleId') for s in styles.iter(W+'style')}
-        self.media=0;self.carried={};self.drawing=9000;self.notes={};self.links=[];self.pictures=0;self.dropped=[];self.lists={};self.guessed=[];self.code=0
-        self.numbering=etree.fromstring(self.parts['word/numbering.xml']) if 'word/numbering.xml' in self.parts else None
+        styles=parse(self.parts['word/styles.xml']);self.styles={s.get(W+'styleId') for s in styles.iter(W+'style')}
+        self.media=0;self.carried={};self.drawing=9000;self.notes={};self.links=[];self.picture_links=[];self.pictures=0;self.dropped=[];self.lists={};self.guessed=[];self.code=0;self.equations=[];self.handled=[];self.rtl=False
+        self.numbering=parse(self.parts['word/numbering.xml']) if 'word/numbering.xml' in self.parts else None
         self.short_head=None;self.title_scale=1;self.sub_fit=1;self.sizes={s.get(W+'styleId'):int(z.get(W+'val')) for s in styles.iter(W+'style') if (z:=s.find(W+'rPr/'+W+'sz')) is not None};self.subtitle_scale=1
         self.style_numbers={s.get(W+'styleId'):n.get(W+'val') for s in styles.iter(W+'style') if (n:=s.find(W+'pPr/'+W+'numPr/'+W+'numId')) is not None}
         sect=[s for s in self.doc.iter(W+'sectPr')][0];size,margin=sect.find(W+'pgSz'),sect.find(W+'pgMar')
@@ -127,6 +227,12 @@ class Filler:
         return ident
 
     # --- inline content -------------------------------------------------------------------
+    def direction(self,source_p,props):
+        """Right-to-left text reads wrongly without its marks; the template sets none."""
+        if not self.source.right_to_left(source_p):return
+        props.append(el('bidi'));align=self.source.property(source_p,W+'jc')
+        if align is not None:props.append(copy.deepcopy(align))
+
     def run(self,source_run,linked=False):
         out=el('r');props=el('rPr');given=source_run.find(W+'rPr')
         if linked and self.style('Hyperlink'):props.append(el('rStyle',val='Hyperlink'))
@@ -137,6 +243,11 @@ class Filler:
         face=given.find(W+'rFonts') if given is not None else None
         if face is not None and MONO.search(face.get(W+'ascii') or ''):   # code stays in a fixed-width face
             props.append(el('rFonts',ascii='Courier New',hAnsi='Courier New',cs='Courier New'));self.code+=1
+        rtl=given.find(W+'rtl') if given is not None else None
+        if switched_on(rtl) if rtl is not None else self.rtl:
+            for name in ('bCs','iCs'):
+                if given is not None and given.find(W+name) is not None:props.append(copy.deepcopy(given.find(W+name)))
+            props.append(el('rtl'))
         if len(props):out.append(props)
         for child in source_run:
             tag=etree.QName(child).localname
@@ -145,9 +256,9 @@ class Filler:
                 if words:
                     piece=copy.deepcopy(child);piece.text=words;out.append(piece)
             elif tag in ('tab','noBreakHyphen','softHyphen','sym'):out.append(copy.deepcopy(child))
-            elif tag=='br' and child.get(W+'type') not in ('page','column'):out.append(el('br'))
-            elif tag=='footnoteReference' and child.get(W+'id') in self.source.footnotes:
-                ident=self.notes.setdefault(child.get(W+'id'),len(self.notes)+1);out.remove(props) if len(props) else None
+            elif tag=='br' and child.get(W+'type') not in ('page','column') or tag=='cr':out.append(el('br'))
+            elif tag in ('footnoteReference','endnoteReference') and (tag[:-9],child.get(W+'id')) in self.source.footnotes:
+                ident=self.notes.setdefault((tag[:-9],child.get(W+'id')),len(self.notes)+1);out.remove(props) if len(props) else None
                 mark=el('rPr');mark.append(el('rStyle',val='FootnoteReference') if self.style('FootnoteReference') else el('vertAlign',val='superscript'))
                 out.insert(0,mark);out.append(el('footnoteReference',id=ident))
             elif tag=='drawing':
@@ -162,8 +273,8 @@ class Filler:
                 if fine and whole.find('.//'+W+'drawing') is not None:
                     for legacy in list(whole.iter(W+'pict')):legacy.getparent().remove(legacy)
                     out.append(whole);self.pictures+=1
-                elif not fine:self.dropped.append('a drawing that could not be carried whole')
-            elif tag in ('pict','object'):self.dropped.append('an embedded object or legacy drawing')
+                elif not fine and not box_words(child):self.dropped.append('a drawing that could not be carried whole')
+            elif tag in ('pict','object') and not box_words(child):self.dropped.append('an embedded object or legacy drawing')
         return out if len(out)>(1 if out.find(W+'rPr') is not None else 0) else None
 
     def embed(self,blip):
@@ -182,12 +293,20 @@ class Filler:
     def picture(self,drawing,count=True):
         holder=drawing.find(WP+'inline') if drawing.find(WP+'inline') is not None else drawing.find(WP+'anchor')
         if holder is None or holder.find('.//'+A+'blip') is None:
-            self.dropped.append('a chart or shape with no picture in it');return None
+            if not box_words(drawing):self.dropped.append('a chart or shape with no picture in it')   # a text box is listed with its words
+            return None
         holder=copy.deepcopy(holder)
         for blip in holder.iter(A+'blip'):
             ident=self.embed(blip)
             if ident is None:return None
             blip.set(R+'embed',ident)
+        for link in list(holder.iter(A+'hlinkClick',A+'hlinkHover',W+'hyperlink')):   # a link on the picture, or in a label on it
+            rel=self.source.rels.get(link.get(R+'id')) if link.get(R+'id') else None
+            if rel is not None and rel.get('TargetMode')=='External':
+                link.set(R+'id',self.relate(LINK,rel.get('Target'),True))
+                if link.tag!=W+'hyperlink':self.picture_links.append(rel.get('Target'))
+            elif link.tag==W+'hyperlink':link.attrib.pop(R+'id',None)
+            else:link.getparent().remove(link)
         if etree.QName(holder).localname=='anchor':   # a floating picture becomes an inline one: placement belongs to the template
             inline=etree.Element(WP+'inline',distT='0',distB='0',distL='0',distR='0')
             for tag in ('extent','docPr','cNvGraphicFramePr'):
@@ -223,52 +342,98 @@ class Filler:
         if count:self.pictures+=1
         return out
 
+    def link(self,target,address):
+        node=etree.SubElement(target,W+'hyperlink');node.set(R+'id',self.relate(LINK,address,True))
+        return node
+
     def inline(self,parent,target,linked=False):
+        fields=[];into=target   # a link can also be a field: its code, then the words it shows
         for child in parent:
             tag=etree.QName(child).localname
             if tag=='r':
-                made=self.run(child,linked)
-                if made is not None:target.append(made)
+                opened=None
+                for mark in child:
+                    kind=mark.get(W+'fldCharType') if mark.tag==W+'fldChar' else None
+                    if kind=='begin':fields.append(['',False])
+                    elif mark.tag==W+'instrText' and fields:fields[-1][0]+=mark.text or ''
+                    elif kind=='separate' and fields and into is target and not linked and (address:=field_link(fields[-1][0])):
+                        into=opened=self.link(target,address);fields[-1][1]=True
+                    elif kind=='end' and fields and fields.pop()[1]:
+                        if opened is None:into=target
+                made=self.run(child,linked or into is not target)
+                if made is not None:(opened if opened is not None else into).append(made)
+                if not any(shows for _,shows in fields):into=target
             elif tag=='hyperlink':
                 rel=self.source.rels.get(child.get(R+'id')) if child.get(R+'id') else None
-                if rel is not None and rel.get('TargetMode')=='External':
-                    link=etree.SubElement(target,W+'hyperlink');link.set(R+'id',self.relate(LINK,rel.get('Target'),True))
-                    self.links.append(rel.get('Target'));self.inline(child,link,True)
-                else:self.inline(child,target)   # a link to a place inside the source: keep the words
-            elif tag in ('ins','smartTag','sdt','sdtContent','fldSimple'):self.inline(child,target,linked)
+                if rel is not None and rel.get('TargetMode')=='External' and into is target:
+                    place=child.get(W+'anchor');address=rel.get('Target')
+                    self.inline(child,self.link(target,address+('#'+place if place and '#' not in address else '')),True)
+                else:self.inline(child,into)   # a link to a place inside the source: keep the words
+            elif tag in ('oMath','oMathPara'):into.append(copy.deepcopy(child));self.equations+=equations_of(child) if tag=='oMathPara' else [''.join(t.text or '' for t in child.iter(M+'t'))]
+            elif tag=='fldSimple' and into is target and not linked and (address:=field_link(child.get(W+'instr') or '')):self.inline(child,self.link(target,address),True)
+            elif tag in ('smartTag','sdt','sdtContent','fldSimple','customXml','bdo','dir'):self.inline(child,into,linked or into is not target)
+        for empty in [x for x in target if x.tag==W+'hyperlink' and not len(x)]:target.remove(empty)
 
-    def paragraph(self,source_p,style,number=None):
+    def paragraph(self,source_p,style,number=None,level=0):
         out=el('p');props=el('pPr');out.append(props)
         if style:props.append(el('pStyle',val=style))
         if number is not None:
-            node=el('numPr');node.append(el('ilvl',val=0));node.append(el('numId',val=number));props.append(node)
-        self.inline(source_p,out)
+            node=el('numPr');node.append(el('ilvl',val=level));node.append(el('numId',val=number));props.append(node)
+        self.direction(source_p,props);self.rtl=switched_on(self.source.property(source_p,W+'rPr/'+W+'rtl'))
+        self.inline(source_p,out);self.boxes(source_p,out)
+        self.links+=[self.rels_target(link.get(R+'id')) for link in out.iter(W+'hyperlink') if text_of(link).strip() or link.find('.//'+W+'drawing') is not None]
         return out
+
+    def rels_target(self,ident):return next((r.get('Target') for r in self.rels if r.get('Id')==ident),None)
+
+    def boxes(self,source_p,made=None):
+        """Name each text box that did not come along with its drawing."""
+        kept=box_words(made) if made is not None else []
+        self.dropped+=[f'a text box “{short(words)}”' for words in box_words(source_p) if words not in kept]
+
+    def extras(self,p):
+        """What a paragraph holds besides words: none of it fits on a cover."""
+        return [name for name,found in (('a link',p.find('.//'+W+'hyperlink') is not None or bool(link_uses(p,{}))),('a note',p.find('.//'+W+'footnoteReference') is not None or p.find('.//'+W+'endnoteReference') is not None),
+                ('a picture',p.find('.//'+W+'drawing') is not None or p.find('.//'+W+'pict') is not None),('an equation',p.find('.//'+M+'oMath') is not None)) if found]
 
     # --- blocks ---------------------------------------------------------------------------
     def list_number(self,style,source_list):
-        """Each numbered list of the source restarts at 1, in the template's numbering."""
+        """The list in the template's numbering that stands for this one of the source. A source list
+        that goes on after a table, a paragraph or a heading goes on counting, from the same start."""
         base=self.style_numbers.get(style)
         if self.numbering is None or base is None:return None
-        key=(style,source_list)
+        key=(style,self.source.same.get(source_list,source_list))
         if key not in self.lists:
             num=next((n for n in self.numbering.iter(W+'num') if n.get(W+'numId')==base),None)
             if num is None:return None
             ident=max(int(n.get(W+'numId')) for n in self.numbering.iter(W+'num'))+1
             new=el('num',numId=ident);new.append(copy.deepcopy(num.find(W+'abstractNumId')))
-            override=el('lvlOverride',ilvl=0);override.append(el('startOverride',val=1));new.append(override)
+            definition=next((a for a in self.numbering.iter(W+'abstractNum') if a.get(W+'abstractNumId')==num.find(W+'abstractNumId').get(W+'val')),None)
+            have={l.get(W+'ilvl'):l.find(W+'numFmt') for l in definition.findall(W+'lvl')} if definition is not None else {}
+            for level in range(9):
+                first=self.source.starts.get(source_list,{}).get(str(level),1);override=el('lvlOverride',ilvl=level);override.append(el('startOverride',val=first));new.append(override)
+                if level and (str(level) not in have or have[str(level)] is not None and have[str(level)].get(W+'val') in ('bullet','none')):   # the template numbers one level only
+                    made=el('lvl',ilvl=level)
+                    for name,value in (('start',first),('numFmt',('decimal','lowerLetter','lowerRoman')[level%3]),('lvlText',f'%{level+1}.'),('lvlJc','left')):made.append(el(name,val=value))
+                    place=el('pPr');place.append(el('ind',left=720*(level+1),hanging=360));made.append(place);override.append(made)
             self.numbering.append(new);self.lists[key]=ident
         return self.lists[key]
 
     def table(self,source_tbl,prototype):
-        rows=[r for r in source_tbl.iter(W+'tr') if r.getparent() is source_tbl or r.getparent().getparent() is source_tbl]
-        columns=max((sum(int(g.get(W+'val')) if (g:=c.find(W+'tcPr/'+W+'gridSpan')) is not None else 1 for c in r.findall(W+'tc')) for r in rows),default=1)
+        cells=lambda row:list(inside(row,W+'tc',(W+'tc',)))
+        rows=list(inside(source_tbl,W+'tr',(W+'tr',)))
+        columns=max((sum(int(g.get(W+'val')) if (g:=c.find(W+'tcPr/'+W+'gridSpan')) is not None else 1 for c in cells(r)) for r in rows),default=1)
         out=el('tbl')
+        for inner in inside(source_tbl,W+'tbl',(W+'tbl',W+'txbxContent')):
+            self.dropped.append(f'the grid of a table inside a table (its words are kept as lines): “{short(" ".join(text_of(p) for p in paragraphs_of(inner)))}”')
         if prototype is not None and prototype.find(W+'tblPr') is not None:
             out.append(copy.deepcopy(prototype.find(W+'tblPr')));look=out.find(W+'tblPr/'+W+'tblLook')
             if look is not None:
                 for key in list(look.attrib):del look.attrib[key]
                 for key,value in (('val','0420'),('firstRow','1'),('lastRow','0'),('firstColumn','0'),('lastColumn','0'),('noHBand','1'),('noVBand','1')):look.set(W+key,value)
+        if switched_on(source_tbl.find(W+'tblPr/'+W+'bidiVisual')):   # its first column is on the right
+            if out.find(W+'tblPr') is None:out.insert(0,el('tblPr'))
+            named=out.find(W+'tblPr/'+W+'tblStyle');out.find(W+'tblPr').insert(0 if named is None else 1,el('bidiVisual'))
         width=round(self.column/635/columns);grid=el('tblGrid');out.append(grid)
         for _ in range(columns):grid.append(el('gridCol',w=width))
         head=self.style('vmwtableheadingtop');cell_style=self.style('vmwtablebodycopy','vmwbodycopy');bullet=self.style('vmwtablebullet','vmwbullet1')
@@ -276,14 +441,15 @@ class Filler:
             new_row=el('tr');out.append(new_row)
             if index==0 and head:
                 props=el('trPr');props.append(el('tblHeader'));new_row.append(props)
-            for cell in row.findall(W+'tc'):
+            for cell in cells(row):
                 new_cell=el('tc');props=el('tcPr');new_cell.append(props);span=cell.find(W+'tcPr/'+W+'gridSpan')
                 props.append(el('tcW',w=width*(int(span.get(W+'val')) if span is not None else 1),type='dxa'))
                 for name in ('gridSpan','vMerge'):
                     node=cell.find(W+'tcPr/'+W+name)
                     if node is not None:props.append(copy.deepcopy(node))
-                for p in cell.iter(W+'p'):
+                for p in paragraphs_of(cell):
                     kind,_,_=self.source.kind(p)
+                    if kind=='number':self.dropped.append('the numbers of a numbered list inside a table (shown as bullets)')
                     new_cell.append(self.paragraph(p,head if index==0 and head else bullet if kind in ('bullet','number') else cell_style))
                 if not new_cell.findall(W+'p'):new_cell.append(el('p'))
                 new_row.append(new_cell)
@@ -293,7 +459,7 @@ class Filler:
         """(kind, element, text) for everything the source says, in order; plus its title and subtitle."""
         made=[];title=subtitle=None;intro=self.style('vmwintroparagraph') if any(p.find(W+'pPr/'+W+'pStyle') is not None and p.find(W+'pPr/'+W+'pStyle').get(W+'val')=='vmwintroparagraph' for p in self.body.iter(W+'p')) else None
         styles={'h1':self.style('Heading1'),'h2':self.style('Heading2'),'h3':self.style('Heading3','Heading2'),'body':self.style('vmwbodycopy'),'number':self.style('vmwnumbered','vmwbodycopy')}
-        body=self.source.doc.find(W+'body');started=False;run=[0];leading=[False]
+        body=self.source.doc.find(W+'body');started=False;leading=[False]
         def walk(children):
             nonlocal title,subtitle,started
             for child in children:
@@ -301,31 +467,40 @@ class Filler:
                 if tag=='sdt':
                     content=child.find(W+'sdtContent')
                     if content is not None and child.find('.//'+W+'docPartGallery') is not None and 'Table of Contents' in (child.find('.//'+W+'docPartGallery').get(W+'val') or ''):
-                        self.dropped.append("the source's table of contents (the template builds its own)");continue
+                        self.handled+=[text_of(p) for p in paragraphs_of(child)];self.dropped.append("the source's table of contents (the template builds its own)");continue
                     if content is not None:walk(content)
                 elif tag=='tbl':
-                    made.append(('table',self.table(child,prototype),[text_of(p) for p in child.iter(W+'p') if text_of(p).strip()]));started=True;run[0]+=1
+                    made.append(('table',self.table(child,prototype),[text_of(p) for p in paragraphs_of(child) if text_of(p).strip()]));started=True
+                elif tag=='customXml':walk(child)
+                elif tag=='oMathPara':
+                    holder=el('p');holder.append(copy.deepcopy(child));walk([holder])
                 elif tag=='p':
                     words=text_of(child);has_picture=child.find('.//'+W+'drawing') is not None
-                    if not words.strip() and not has_picture:continue
+                    if not words.strip() and not has_picture and not {'a note','a picture','an equation'}&set(self.extras(child)):self.boxes(child);continue
                     kind,level,source_list=self.source.kind(child)
-                    if kind=='title' and title is None:
-                        title=' '.join(words.split());leading[0]=not made;continue
-                    if kind=='subtitle' and subtitle is None:subtitle=' '.join(words.split());continue
+                    if words.strip() and (kind=='title' and title is None or kind=='subtitle' and subtitle is None):
+                        self.dropped+=[f'{name} in the {kind}' for name in self.extras(child)];self.boxes(child);self.handled.append(words)
+                        if kind=='title':title=' '.join(words.split());leading[0]=not made
+                        else:subtitle=' '.join(words.split())
+                        continue
                     if kind in ('title','subtitle'):kind='h1' if kind=='title' else 'body'
                     if kind=='bullet':style=self.style('vmwbullet2' if level else 'vmwbullet1','vmwbullet1','vmwbodycopy');number=None
-                    elif kind=='number':style=styles['number'];number=self.list_number(style,(source_list,run[0]))
+                    elif kind=='number':style=styles['number'];number=self.list_number(style,source_list)
                     else:style=styles[kind];number=None
-                    if kind in ('h1','h2','h3'):run[0]+=1
                     if kind=='body' and not started and intro and words.strip():style=intro
-                    started=True;made.append((kind,self.paragraph(child,style,number),[words] if words.strip() else []))
+                    started=True;made.append((kind,self.paragraph(child,style,number,level),[words] if words.strip() else []))
         walk(body)
+        # Compared with the source as it was written: words in a construct this code does not know.
+        left=collections.Counter(' '.join(text_of(p).split()) for p in paragraphs_of(body))-collections.Counter(' '.join(w.split()) for w in self.handled+[w for _,_,words in made for w in words])
+        self.dropped+=[f'text “{short(words)}”' for words in left if words]
+        self.dropped+=self.source.left_behind()
+        plain=lambda node:not self.extras(node)
         # Many documents have no Title style: the first heading is the title, and one short line under it the subtitle.
-        if title is None and len(made)>1 and made[0][0]=='h1' and made[0][2] and sum(1 for kind,_,_ in made if kind=='h1')>1:
+        if title is None and len(made)>1 and made[0][0]=='h1' and made[0][2] and plain(made[0][1]) and sum(1 for kind,_,_ in made if kind=='h1')>1:
             title=' '.join(made[0][2][0].split());made.pop(0);self.guessed.append('title');leading[0]=True
         # A subtitle is often just a short line under the title, with no Subtitle style: set in italic, not a
         # full sentence, followed by a heading, or followed by a longer paragraph.
-        if subtitle is None and leading[0] and made and made[0][0]=='body' and made[0][2] and len(made[0][2][0])<=180 and made[0][1].find('.//'+W+'drawing') is None:
+        if subtitle is None and leading[0] and made and made[0][0]=='body' and made[0][2] and len(made[0][2][0])<=180 and plain(made[0][1]):
             words=made[0][2][0];runs=[r for r in made[0][1].iter(W+'r') if text_of(r).strip()]
             after=made[1] if len(made)>1 else None
             if (not words.rstrip().endswith(('.','?','!',':')) or (runs and all((i:=r.find(W+'rPr/'+W+'i')) is not None and i.get(W+'val') not in ('0','false') for r in runs))
@@ -421,24 +596,28 @@ class Filler:
 
     def footnotes(self):
         if 'word/footnotes.xml' not in self.parts:
-            if self.notes:raise TemplateError('The template has no footnotes part, but the source has footnotes.')
+            if self.notes:raise TemplateError('The template has no footnotes part, but the source has footnotes or endnotes.')
             return []
-        root=etree.fromstring(self.parts['word/footnotes.xml']);texts=[]
+        root=parse(self.parts['word/footnotes.xml']);texts=[]
         for note in [n for n in root.iter(W+'footnote') if n.get(W+'type') is None]:root.remove(note)
         style=self.style('vmwfootnote','FootnoteText')
         for old,new in sorted(self.notes.items(),key=lambda item:item[1]):
             note=el('footnote',id=new);first=True
-            for p in self.source.footnotes[old].iter(W+'p'):
+            for address in {a for a in (self.source.note_link(old,x) for x in self.source.footnotes[old].iter(W+'hyperlink')) if a}|set(link_uses(self.source.footnotes[old],{})):self.dropped.append(f'a link in a note (its words are kept): {address}')
+            for p in paragraphs_of(self.source.footnotes[old]):
                 made=el('p');props=el('pPr');made.append(props)
                 if style:props.append(el('pStyle',val=style))
+                self.direction(p,props)
                 if first:
                     mark=el('r');mp=el('rPr');mp.append(el('rStyle',val='FootnoteReference') if self.style('FootnoteReference') else el('vertAlign',val='superscript'));mark.append(mp);mark.append(el('footnoteRef'));made.append(mark)
                     space=el('r');t=etree.SubElement(space,W+'t');t.text=' ';t.set('{http://www.w3.org/XML/1998/namespace}space','preserve');made.append(space);first=False
-                for child in p.iter(W+'r'):
-                    if child.find(W+'footnoteRef') is not None:continue
+                for child in (x for x in p.iter(W+'r',M+'oMath') if not any(a.tag==W+'txbxContent' for a in x.iterancestors())):
+                    if child.tag==M+'oMath':made.append(copy.deepcopy(child));self.equations.append(''.join(t.text or '' for t in child.iter(M+'t')));continue
+                    if child.find(W+'footnoteRef') is not None or child.find(W+'endnoteRef') is not None:continue
                     run=el('r')
                     for piece in child:
-                        if etree.QName(piece).localname in ('t','tab'):run.append(copy.deepcopy(piece))
+                        if etree.QName(piece).localname in ('t','tab','noBreakHyphen','sym'):run.append(copy.deepcopy(piece))
+                        elif piece.tag in (W+'drawing',W+'pict'):self.dropped.append('a picture in a note')
                     if len(run):made.append(run)
                 note.append(made)
             texts.append(' '.join(text_of(self.source.footnotes[old]).split()));root.append(note)
@@ -476,14 +655,14 @@ class Filler:
         if sdt is not None:self.contents(sdt,[(int(kind[1]),' '.join(words[0].split())) for kind,_,words in made if kind in ('h1','h2') and words])
         everything=made+closing
         for part in [n for n in self.parts if re.fullmatch(r'word/(header|footer)\d*\.xml',n)]:
-            root=etree.fromstring(self.parts[part]);self.headings(root,title,subtitle,when)
+            root=parse(self.parts[part]);self.headings(root,title,subtitle,when)
             self.parts[part]=etree.tostring(root,xml_declaration=True,encoding='UTF-8',standalone=True)
         self.headings(self.doc,title,subtitle,when)
         notes=self.footnotes()
         self.parts['word/document.xml']=etree.tostring(self.doc,xml_declaration=True,encoding='UTF-8',standalone=True)
         self.parts['word/_rels/document.xml.rels']=etree.tostring(self.rels,xml_declaration=True,encoding='UTF-8',standalone=True)
         if self.numbering is not None:self.parts['word/numbering.xml']=etree.tostring(self.numbering,xml_declaration=True,encoding='UTF-8',standalone=True)
-        types=etree.fromstring(self.parts['[Content_Types].xml']);ct='{http://schemas.openxmlformats.org/package/2006/content-types}'
+        types=parse(self.parts['[Content_Types].xml']);ct='{http://schemas.openxmlformats.org/package/2006/content-types}'
         for override in types.iter(ct+'Override'):   # the result is a document, whatever the template was
             if override.get('PartName')=='/word/document.xml':override.set('ContentType','application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml')
         have={d.get('Extension').lower() for d in types.iter(ct+'Default')}
@@ -491,38 +670,42 @@ class Filler:
             types.insert(0,etree.Element(ct+'Default',Extension=ext,ContentType=TYPES[ext]))
         self.parts['[Content_Types].xml']=etree.tostring(types,xml_declaration=True,encoding='UTF-8',standalone=True)
         if sdt is not None and 'word/settings.xml' in self.parts:   # Word refreshes the contents' page numbers when it opens the file
-            settings=etree.fromstring(self.parts['word/settings.xml'])
+            settings=parse(self.parts['word/settings.xml'])
             if settings.find(W+'updateFields') is None:settings.insert(0,el('updateFields',val='true'))
             self.parts['word/settings.xml']=etree.tostring(settings,xml_declaration=True,encoding='UTF-8',standalone=True)
         out=io.BytesIO()
         with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
             for name_ in dict.fromkeys(self.order):z.writestr(name_,self.parts[name_])
         counts={k:sum(1 for kind,_,_ in everything if kind==k) for k in ('h1','h2','h3','body','bullet','number','table')}
-        report={'title':title,'subtitle':subtitle,'date':when,'blocks':counts,'pictures':self.pictures,'links':len(self.links),'footnotes':len(notes),
+        report={'title':title,'subtitle':subtitle,'date':when,'blocks':counts,'pictures':self.pictures,'links':len(self.links)+len(self.picture_links),'footnotes':len(notes),
+                'equations':len(self.equations),'endnotes':sum(1 for kind,_ in self.notes if kind=='endnote'),
                 'contents_entries':sum(1 for kind,_,words in made if kind in ('h1','h2') and words) if sdt is not None else 0,
                 'closing_section':closing[0][2][0] if closing and closing[0][2] else None,'not_carried':sorted(set(self.dropped)),'guessed':self.guessed,'code_runs':self.code,'subtitle_scale':self.subtitle_scale,'running_head':self.short_head,'title_scale':self.title_scale}
         report['headings']=[' '.join(words[0].split()) for kind,_,words in everything if kind in ('h1','h2') and words]
         report['captions']=[' '.join(everything[i+1][2][0].split()) for i,(kind,node,_) in enumerate(everything[:-1])
                             if kind!='table' and node.find('.//'+W+'drawing') is not None and everything[i+1][2]]
-        expected={'text':[' '.join(w.split()) for _,_,words in everything for w in words],'links':sorted(self.links),'pictures':self.media,'drawings':self.pictures,'footnotes':notes}
+        expected={'text':[' '.join(w.split()) for _,_,words in everything for w in words],'links':sorted(self.links),'pictures':self.media,'drawings':self.pictures,'footnotes':notes,'equations':self.equations,'picture_links':self.picture_links}
         return out.getvalue(),report,expected
 
 
 def placed(data,expected):
     """Read the result back and confirm every block of text, link, picture and footnote is in it, in order."""
-    parts,_=unpack(data);doc=etree.fromstring(parts['word/document.xml']);body=doc.find(W+'body')
+    parts,_=unpack(data);doc=parse(parts['word/document.xml']);body=doc.find(W+'body')
     found=[' '.join(text_of(p).split()) for child in body for p in ([child] if child.tag==W+'p' else child.iter(W+'p')) if child.tag in (W+'p',W+'tbl') and text_of(p).strip()]
     position=0;missing=[]
     for words in expected['text']:
         try:position=found.index(words,position)+1
         except ValueError:missing.append(words[:60])
     rels=rels_of(parts,'word/document.xml')
-    links=sorted(r.get('Target') for r in rels.values() if r.get('Type')==LINK and r.get('Target') in expected['links'])
+    links=collections.Counter(link_uses(doc,rels))
     pictures=sum(1 for r in rels.values() if r.get('Type')==IMAGE and '/source' in '/'+r.get('Target'))
-    notes=[' '.join(text_of(n).split()) for n in etree.fromstring(parts['word/footnotes.xml']).iter(W+'footnote') if n.get(W+'type') is None] if 'word/footnotes.xml' in parts else []
+    notes=[' '.join(text_of(n).split()) for n in parse(parts['word/footnotes.xml']).iter(W+'footnote') if n.get(W+'type') is None] if 'word/footnotes.xml' in parts else []
     problems=[]
     if missing:problems.append(f'{len(missing)} block(s) of text are missing or out of order, starting with: {missing[0]!r}')
-    if len(set(links))<len(set(expected['links'])):problems.append('a link was lost')
+    on_pictures=collections.Counter(rels[x.get(R+'id')].get('Target') for x in doc.iter(A+'hlinkClick',A+'hlinkHover') if x.get(R+'id') in rels)
+    if collections.Counter(expected['links'])-links or collections.Counter(expected['picture_links'])-on_pictures:problems.append('a link was lost')
+    said=[words for root in [doc]+([parse(parts['word/footnotes.xml'])] if 'word/footnotes.xml' in parts else []) for words in equations_of(root)]
+    if collections.Counter(expected['equations'])-collections.Counter(said):problems.append('an equation was lost')
     if pictures!=expected['pictures']:problems.append('a picture was lost')
     if [n.strip() for n in notes]!=[n.strip() for n in expected['footnotes']]:problems.append('a footnote was lost or changed')
     return problems
@@ -542,14 +725,16 @@ def fill(template,source,*,name=None,when=None,closing_from=None):
 def returned(data,expected):
     """After a conversion (Google's import): the words and links must survive; pictures and footnotes are
     stored differently there, so they are counted, not matched part for part."""
-    parts,_=unpack(data);doc=etree.fromstring(parts['word/document.xml'])
+    parts,_=unpack(data);doc=parse(parts['word/document.xml'])
     found=' '.join(' '.join(text_of(p).split()) for p in doc.iter(W+'p'))
     missing=[words[:60] for words in expected['text'] if words not in found]
-    targets={r.get('Target') for r in rels_of(parts,'word/document.xml').values() if r.get('Type')==LINK}
+    targets=set(link_uses(doc,rels_of(parts,'word/document.xml')))
     problems=[]
     if missing:problems.append(f'{len(missing)} block(s) of text did not survive, starting with: {missing[0]!r}')
     if not set(expected['links'])<=targets:problems.append('a link did not survive')
     if sum(1 for _ in doc.iter(W+'drawing'))<expected.get('drawings',expected['pictures']):problems.append('a picture did not survive')
+    notes=sum(1 for _ in parse(parts['word/footnotes.xml']).iter(M+'oMath')) if 'word/footnotes.xml' in parts else 0
+    if sum(1 for _ in doc.iter(M+'oMath'))+notes<len(expected.get('equations',())):problems.append('an equation did not survive')
     return problems
 
 

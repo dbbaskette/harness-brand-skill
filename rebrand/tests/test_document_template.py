@@ -1,13 +1,15 @@
 """Flowing a source document into a brand's Word template (document_template)."""
-import io,sys,unittest,zipfile
+import io,re,sys,unittest,zipfile
 from pathlib import Path
+from lxml import etree
 from docx import Document
+from docx.oxml import parse_xml
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.section import WD_SECTION
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import document_template as D
 
-W=D.W
+W=D.W;M='{http://schemas.openxmlformats.org/officeDocument/2006/math}'
 
 
 def template(cover=False):
@@ -57,6 +59,133 @@ def body(data):
 
 def paragraphs(data):
     return [(p.find(W+'pPr/'+W+'pStyle').get(W+'val') if p.find(W+'pPr/'+W+'pStyle') is not None else None,D.text_of(p)) for p in body(data).iter(W+'p') if D.text_of(p).strip()]
+
+
+def made(add):
+    """A titled source of two parts, with whatever `add` puts in the first."""
+    d=Document();d.add_paragraph('The Title',style='Title');d.add_paragraph('Opening words of the paper, which end in a stop.');d.add_paragraph('More words.')
+    d.add_heading('Part one',1);add(d);d.add_heading('Part two',1);d.add_paragraph('End words.')
+    out=io.BytesIO();d.save(out);return out.getvalue()
+
+
+def edited(data,**parts):
+    """The package with whole parts of word/ replaced or added: numbering, endnotes, document."""
+    out=io.BytesIO();new={f'word/{name}.xml':xml for name,xml in parts.items()}
+    with zipfile.ZipFile(io.BytesIO(data)) as z,zipfile.ZipFile(out,'w') as w:
+        for name in z.namelist():
+            if name not in new:w.writestr(name,z.read(name))
+        for name,xml in new.items():w.writestr(name,xml)
+    return out.getvalue()
+
+
+def part(data,name):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:return etree.fromstring(z.read(name))
+
+
+def node(text):
+    """One element written as XML, with the namespaces a Word document uses."""
+    spaces=f'xmlns:w="{D.NS["w"]}" xmlns:r="{D.NS["r"]}" xmlns:m="{M[1:-1]}" xmlns:v="urn:schemas-microsoft-com:vml"'
+    return parse_xml(re.sub(r'^<([\w:]+)',lambda m:f'<{m.group(1)} {spaces}',text))
+
+
+def item(d,words,num,level):
+    p=d.add_paragraph(words);p._p.get_or_add_pPr().append(node(f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>'))
+
+
+def lists(*nums,start={}):
+    levels=lambda n:''.join(f'<w:lvl w:ilvl="{i}"><w:start w:val="{1 if i else start.get(n,1)}"/><w:numFmt w:val="{f}"/><w:lvlText w:val="%{i+1}."/></w:lvl>' for i,f in enumerate(('decimal','lowerLetter')))
+    return f'<w:numbering xmlns:w="{D.NS["w"]}">'+''.join(f'<w:abstractNum w:abstractNumId="{n}">{levels(n)}</w:abstractNum>' for n in nums)+''.join(f'<w:num w:numId="{n}"><w:abstractNumId w:val="{n}"/></w:num>' for n in nums)+'</w:numbering>'
+
+
+def numbers(data):
+    """Each list item's words, with its list and level."""
+    return {D.text_of(p):(n.find(W+'numId').get(W+'val'),n.find(W+'ilvl').get(W+'val')) for p in body(data).iter(W+'p') if (n:=p.find(W+'pPr/'+W+'numPr')) is not None}
+
+
+def first_number(data,ident):
+    num=next(n for n in part(data,'word/numbering.xml').iter(W+'num') if n.get(W+'numId')==ident)
+    return num.find(W+'lvlOverride/'+W+'startOverride').get(W+'val')
+
+
+def with_notes(data):
+    """The template with a footnotes part."""
+    types=part(data,'[Content_Types].xml');rels=part(data,'word/_rels/document.xml.rels')
+    etree.SubElement(types,types.tag.replace('Types','Override'),PartName='/word/footnotes.xml',ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml')
+    etree.SubElement(rels,rels.tag.replace('Relationships','Relationship'),Id='rId900',Type=D.NS['r']+'/footnotes',Target='footnotes.xml')
+    out=io.BytesIO();new={'[Content_Types].xml':types,'word/_rels/document.xml.rels':rels}
+    with zipfile.ZipFile(io.BytesIO(data)) as z,zipfile.ZipFile(out,'w') as w:
+        for name in z.namelist():w.writestr(name,etree.tostring(new[name]) if name in new else z.read(name))
+        w.writestr('word/footnotes.xml',f'<w:footnotes xmlns:w="{D.NS["w"]}"/>')
+    return out.getvalue()
+
+
+def linked(d,p,address,words):
+    ident=d.part.relate_to(address,D.LINK,is_external=True);p._p.append(node(f'<w:hyperlink r:id="{ident}"><w:r><w:t>{words}</w:t></w:r></w:hyperlink>'))
+
+
+class Kept(unittest.TestCase):
+    """Nothing the source says goes missing without being named."""
+    def test_equations_are_carried(self):
+        def add(d):
+            p=d.add_paragraph('The yield is ');p._p.append(node('<m:oMath><m:r><m:t>Y=2n+7</m:t></m:r></m:oMath>'));p.add_run(' a year.')
+            d.add_paragraph()._p.append(node('<m:oMathPara><m:oMath><m:r><m:t>A=b*h</m:t></m:r></m:oMath></m:oMathPara>'))
+        data,_,expected=D.fill(template(),made(add));said=lambda x:[''.join(t.text for t in e.iter(M+'t')) for e in x.iter(M+'oMath')]
+        self.assertEqual(said(body(data)),['Y=2n+7','A=b*h'])
+        doc=part(data,'word/document.xml');gone=next(doc.iter(M+'oMath'));gone.getparent().remove(gone);lost=edited(data,document=etree.tostring(doc))
+        self.assertIn('an equation was lost',D.placed(lost,expected));self.assertIn('an equation did not survive',D.returned(lost,expected))
+
+    def test_endnotes_are_set_as_footnotes(self):
+        def add(d):d.add_paragraph('A claim.').add_run()._r.append(node('<w:endnoteReference w:id="2"/>'))
+        notes=f'<w:endnotes xmlns:w="{D.NS["w"]}"><w:endnote w:id="2"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>Seed Review, 2026, page 12.</w:t></w:r></w:p></w:endnote></w:endnotes>'
+        data,_,_=D.fill(with_notes(template()),edited(made(add),endnotes=notes))
+        self.assertIn('Seed Review, 2026, page 12.',D.text_of(part(data,'word/footnotes.xml')));self.assertEqual(len(list(body(data).iter(W+'footnoteReference'))),1)
+
+    def test_a_link_written_as_a_field_stays_a_link(self):
+        def add(d):
+            p=d.add_paragraph('See ')
+            for piece in ('<w:fldChar w:fldCharType="begin"/>','<w:instrText> HYPERLINK "https://example.com/beds" </w:instrText>','<w:fldChar w:fldCharType="separate"/>'):p.add_run()._r.append(node(piece))
+            p.add_run('the plan');p.add_run()._r.append(node('<w:fldChar w:fldCharType="end"/>'));p.add_run(' and ')
+            p._p.append(node('<w:fldSimple w:instr=" HYPERLINK &quot;https://example.com/rota&quot; "><w:r><w:t>the rota</w:t></w:r></w:fldSimple>'))
+        data,_,_=D.fill(template(),made(add));targets={r.get('Id'):r.get('Target') for r in part(data,'word/_rels/document.xml.rels')}
+        self.assertEqual({D.text_of(x):targets[x.get(D.R+'id')] for x in body(data).iter(W+'hyperlink')},{'the plan':'https://example.com/beds','the rota':'https://example.com/rota'})
+        self.assertIn('See the plan and the rota',[t for _,t in paragraphs(data)])
+
+    def test_every_use_of_a_link_is_counted(self):
+        def add(d):
+            for words in ('first','second'):linked(d,d.add_paragraph('The '),'https://example.com/a',words)
+        data,_,expected=D.fill(template(),made(add));doc=part(data,'word/document.xml');next(doc.iter(W+'hyperlink')).tag=W+'smartTag'
+        self.assertIn('a link was lost',D.placed(edited(data,document=etree.tostring(doc)),expected))
+
+    def test_a_line_with_a_link_is_not_taken_for_the_subtitle(self):
+        d=Document();d.add_paragraph('The Title',style='Title');linked(d,d.add_paragraph('Read the '),'https://example.com/annex','annex first')
+        d.add_heading('Part one',1);d.add_paragraph('Words.');out=io.BytesIO();d.save(out)
+        data,report,_=D.fill(template(),out.getvalue())
+        self.assertIsNone(report['subtitle']);self.assertEqual([D.text_of(x) for x in body(data).iter(W+'hyperlink')],['annex first'])
+
+    def test_tracked_changes_are_refused(self):
+        for change in ('<w:ins w:id="1" w:author="x"><w:r><w:t>new</w:t></w:r></w:ins>','<w:moveTo w:id="1" w:author="x"><w:r><w:t>moved</w:t></w:r></w:moveTo>','<w:del w:id="1" w:author="x"><w:r><w:delText>old</w:delText></w:r></w:del>'):
+            with self.subTest(change),self.assertRaisesRegex(D.TemplateError,'tracked changes'):D.fill(template(),made(lambda d:d.add_paragraph('Price ')._p.append(node(change))))
+
+    def test_what_a_template_has_no_place_for_is_named(self):
+        def add(d):
+            d.sections[0].header.paragraphs[0].text='Contract 47, third draft';d.sections[0].footer.paragraphs[0].text='Page 3 of 9'
+            d.add_paragraph()._p.append(node('<w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>Boxed words</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>'))
+            inner=d.add_table(rows=1,cols=1).cell(0,0).add_table(1,2);inner.cell(0,0).text='inner';inner.cell(0,1).text='grid'
+        data,report,_=D.fill(template(),made(add));said=' | '.join(report['not_carried'])
+        for words in ('header “Contract 47, third draft”','text box “Boxed words”','table inside a table'):self.assertIn(words,said)
+        self.assertNotIn('Page 3',said);self.assertLessEqual({'inner','grid'},{D.text_of(p) for p in body(data).iter(W+'p')})
+
+    def test_right_to_left_text_keeps_its_direction(self):
+        def add(d):
+            p=d.add_paragraph();props=p._p.get_or_add_pPr();props.append(node('<w:bidi/>'));props.append(node('<w:jc w:val="start"/>'))
+            p.add_run('نص عربي')._r.get_or_add_rPr().append(node('<w:rtl/>'));d.add_paragraph('Left to right.')
+        data,_,_=D.fill(template(),made(add));found={D.text_of(p):p for p in body(data).iter(W+'p')};p=found['نص عربي']
+        self.assertIsNotNone(p.find(W+'pPr/'+W+'bidi'));self.assertEqual(p.find(W+'pPr/'+W+'jc').get(W+'val'),'start');self.assertIsNotNone(p.find(W+'r/'+W+'rPr/'+W+'rtl'))
+        self.assertIsNone(found['Left to right.'].find(W+'pPr/'+W+'bidi'))
+
+    def test_a_damaged_file_is_refused_in_words(self):
+        with self.assertRaisesRegex(D.TemplateError,'damaged'):D.fill(template(),b'not a zip')
+        with self.assertRaisesRegex(D.TemplateError,'damaged'):D.fill(template(),edited(source(),document='<w:document'))
 
 
 class Fill(unittest.TestCase):
@@ -138,10 +267,21 @@ class Fill(unittest.TestCase):
         self.assertIn('loud',xml);self.assertNotIn('Comic Sans',xml);self.assertNotIn('w:sz w:val="60"',xml)
         loud=next(r for r in body(data).iter(W+'r') if D.text_of(r)=='loud');self.assertIsNotNone(loud.find(W+'rPr/'+W+'b'))
 
-    def test_a_numbered_list_after_a_heading_starts_again(self):
-        data,_,_=D.fill(template(),source())
-        ids={D.text_of(p):p.find(W+'pPr/'+W+'numPr/'+W+'numId').get(W+'val') for p in body(data).iter(W+'p') if p.find(W+'pPr/'+W+'numPr') is not None}
-        self.assertEqual(ids['One'],ids['Two']);self.assertNotEqual(ids['One'],ids['One again'])
+    def test_a_list_the_source_continues_after_a_heading_goes_on_counting(self):
+        # "One again" uses the same source list as "One" and "Two", so the source shows it as 3.
+        data,_,_=D.fill(template(),source());ids=numbers(data)
+        self.assertEqual(ids['One'],ids['Two']);self.assertEqual(ids['One'],ids['One again'])
+
+    def test_list_levels_starts_and_separate_lists_are_kept(self):
+        def steps(d):
+            for words,num,level in (('Dig',71,0),('Mark out',71,1),('Lift turf',71,1),('Sow',71,0)):item(d,words,num,level)
+            d.add_table(rows=1,cols=1).cell(0,0).text='Tools'
+            item(d,'Water',71,0);item(d,'Other list',72,0);item(d,'From five',73,0)
+        data,_,_=D.fill(template(),edited(made(steps),numbering=lists(71,72,73,start={73:5})));ids=numbers(data)
+        self.assertEqual([ids[w][1] for w in ('Dig','Mark out','Lift turf','Sow','Water')],['0','1','1','0','0'])
+        self.assertEqual(len({ids[w][0] for w in ('Dig','Mark out','Sow','Water')}),1)
+        self.assertEqual(len({ids[w][0] for w in ('Dig','Other list','From five')}),3)
+        self.assertEqual([first_number(data,ids[w][0]) for w in ('Dig','Other list','From five')],['1','1','5'])
 
     def test_last_part_opens_the_closing_section_when_there_is_no_cover(self):
         data,report,_=D.fill(template(),source())

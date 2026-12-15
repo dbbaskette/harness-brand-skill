@@ -119,3 +119,36 @@ test('what cannot be one glyph says why', () => {
   assert.match(convertSvg('<svg><path d="M0 0"/></svg>').skip, /view box/);
   assert.match(convertSvg('<svg viewBox="0 0 10 10"><path d="Q"/></svg>').skip, /number/);
 });
+
+test('a drawing that would look different as one glyph is skipped, with the reason', () => {
+  const block = '<rect x="10" y="10" width="80" height="80"/>';
+  for (const [body, reason] of [
+    ['<path d="M10 50 H90" fill="none" stroke="#000" stroke-width="8"/><circle cx="50" cy="50" r="10"/>', /lines/],
+    ['<line x1="10" y1="90" x2="90" y2="90" stroke="#000" stroke-width="6"/><circle cx="50" cy="50" r="10"/>', /lines/],
+    ['<circle cx="50" cy="50" r="30" fill="#fff" stroke="#000" stroke-width="8"/>', /lines/],
+    [`${block}<rect x="30" y="45" width="40" height="10" fill="#fff"/>`, /different colour/],
+    [`<g fill="#123456">${block}<circle cx="50" cy="50" r="20" fill="url(#shade)"/></g>`, /different colour/],
+    [`<g opacity=".2">${block}</g><circle cx="50" cy="50" r="20"/>`, /different colour/],
+    ['<circle cx="50" cy="50" r="50" fill="#005c8a"/><rect x="20" y="20" width="60" height="60" fill="#fff"/><rect x="40" y="40" width="20" height="20" fill="#005c8a"/>', /different colour/],
+    ['<path d="M10 40H90V60H10Z M40 10H60V90H40Z"/>', /overlap/],
+    ['<rect width="20" height="20"/><rect x="50" y="50" width="20" height="20" fill="#fff"/>', /white/],
+    ['<text x="5" y="50">Go</text><circle cx="50" cy="50" r="10"/>', /text/],
+    ['<image href="a.png" width="9" height="9"/><circle cx="50" cy="50" r="10"/>', /picture/],
+  ]) {
+    assert.match(convertSvg(svg('0 0 100 100', body)).skip ?? 'not skipped', reason, body);
+  }
+});
+
+test('a drawing that looks the same as one glyph is still taken', () => {
+  for (const body of [
+    '<path fill-rule="evenodd" d="M10 40H90V60H10Z M40 10H60V90H40Z"/>',
+    '<path d="M0 0H100V100H0Z M30 30V70H70V30Z"/>',
+    '<rect x="10" y="10" width="40" height="40" fill="#123456"/><rect x="30" y="30" width="40" height="40" fill="#133455"/>',
+    '<rect x="10" y="10" width="20" height="20" fill="#123456"/><rect x="50" y="50" width="20" height="20" fill="#f08000"/>',
+    '<circle cx="50" cy="50" r="30" stroke="none"/><circle cx="50" cy="50" r="3" fill="none" stroke="#000" stroke-width="0"/>',
+    '<circle cx="50" cy="50" r="30" fill="#123456" stroke="#123456" stroke-width="0.5"/>',
+    '<circle cx="50" cy="50" r="50" fill="#005c8a" stroke="#003355" stroke-width="2"/><rect x="30" y="30" width="40" height="40" fill="#fff"/>',
+  ]) {
+    assert.equal(convertSvg(svg('0 0 100 100', body)).skip, undefined, body);
+  }
+});
