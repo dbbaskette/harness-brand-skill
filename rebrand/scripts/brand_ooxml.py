@@ -8,10 +8,11 @@ import json
 import posixpath
 import re
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from brand_config import BRAND
+from brand_config import BRAND, RULES
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -19,7 +20,13 @@ R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 NS = {'a': A, 'p': P, 'w': W, 'r': R}
 SYMBOL = re.compile(r'wingdings|webdings|symbol|marlett|emoji|font awesome|material icons', re.I)
+CODE_FACE = re.compile(r'\bmono\b|monospace|mono$|consolas|courier|menlo|monaco|inconsolata|\bcode\b|lucida console|andale|cascadia|\bhack\b', re.I)
 MAX_EXPANDED = 256 * 1024 * 1024
+
+
+def is_code_face(face):
+    # Code keeps its own face, unless the brand's profile says code is set in the brand's font.
+    return bool(CODE_FACE.search(face or '')) and RULES.get('code_font', 'Courier New') is not None
 
 
 def tag(ns, name):
@@ -42,12 +49,15 @@ def xml(data):
     if b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
         raise ValueError('XML entities/DTDs are not supported.')
     namespaces = {}
-    for _, pair in ET.iterparse(io.BytesIO(data), events=['start-ns']):
-        prefix, uri = pair
-        if prefix in namespaces and namespaces[prefix] != uri:
-            raise ValueError('Conflicting XML namespace aliases are not supported.')
-        namespaces[prefix] = uri
-    return ET.fromstring(data), namespaces
+    try:
+        for _, pair in ET.iterparse(io.BytesIO(data), events=['start-ns']):
+            prefix, uri = pair
+            if prefix in namespaces and namespaces[prefix] != uri:
+                raise ValueError('Conflicting XML namespace aliases are not supported.')
+            namespaces[prefix] = uri
+        return ET.fromstring(data), namespaces
+    except ET.ParseError:
+        raise ValueError('The Office file is damaged: part of it cannot be read.') from None
 
 
 def serialize(root, namespaces):
@@ -62,6 +72,13 @@ def serialize(root, namespaces):
 
 
 def unpack(data):
+    try:
+        return _unpack(data)
+    except (zipfile.BadZipFile, zlib.error, EOFError):
+        raise ValueError('The Office file is damaged or is not an Office file, so it cannot be read.') from None
+
+
+def _unpack(data):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         info = archive.infolist()
         if len(info) > 10000 or sum(x.file_size for x in info) > MAX_EXPANDED:
@@ -211,13 +228,35 @@ def local_content(parts):
     return result
 
 
-def set_font(root, stats):
+def code_styles(parts):
+    """IDs of the document styles set in a code face, with the styles based on them."""
+    if 'word/styles.xml' not in parts:
+        return set()
+    root, _ = xml(parts['word/styles.xml'])
+    styles = {s.get(tag(W,'styleId')): s for s in root.iter(tag(W,'style'))}
+    def coded(ident, seen=()):
+        style = styles.get(ident)
+        if style is None or ident in seen:
+            return False
+        fonts = style.find(tag(W,'rPr')+'/'+tag(W,'rFonts'))
+        if fonts is not None and fonts.get(tag(W,'ascii')):
+            return is_code_face(fonts.get(tag(W,'ascii')))
+        based = style.find(tag(W,'basedOn'))
+        return based is not None and coded(based.get(tag(W,'val')), (*seen, ident))
+    return {ident for ident in styles if coded(ident)}
+
+
+def set_font(root, stats, code=()):
+    coded = {run for p in root.iter(tag(W,'p')) for style in [p.find(tag(W,'pPr')+'/'+tag(W,'pStyle'))]
+             if style is not None and style.get(tag(W,'val')) in code for run in p.iter(tag(W,'r'))}
     for e in root.iter():
         if e.tag in (tag(A,'latin'), tag(A,'ea'), tag(A,'cs'), tag(A,'font')):
             old = e.get('typeface', '')
             if old and not SYMBOL.search(old) and old != BRAND['font']:
                 e.set('typeface', BRAND['font']); stats['fonts'] += 1
         elif e.tag == tag(W,'rFonts'):
+            if is_code_face(e.get(tag(W,'ascii')) or e.get(tag(W,'hAnsi'))):
+                continue
             for attr in ('ascii', 'hAnsi', 'eastAsia', 'cs'):
                 old = e.get(tag(W,attr), '')
                 if not SYMBOL.search(old):
@@ -242,6 +281,9 @@ def set_font(root, stats):
         if props is None:
             props = ET.Element(tag(W,'rPr')); run.insert(0,props)
         fonts = props.find(tag(W,'rFonts'))
+        style = props.find(tag(W,'rStyle'))
+        if fonts is None and (run in coded or style is not None and style.get(tag(W,'val')) in code):
+            continue
         if fonts is None:
             fonts=ET.Element(tag(W,'rFonts'), {tag(W,'ascii'): BRAND['font'],tag(W,'hAnsi'): BRAND['font']})
             props.insert(1 if props.find(tag(W,'rStyle')) is not None else 0,fonts)
@@ -341,6 +383,7 @@ def _brand_office(data, tidy=False, remove_brand_shapes=None, compliance_report=
     stats = {'fonts':0,'colors':0,'alignments':0,'spacing':0,'parts':0}
     warnings = ['Drive conversion may alter advanced formatting; the returned native file is checked after import.',
                 'Existing document header artwork is retained; visually check for old logos alongside the new brand mark.']
+    code = code_styles(parts)
     for name, raw in list(parts.items()):
         if not name.endswith('.xml'):
             continue
@@ -353,7 +396,7 @@ def _brand_office(data, tidy=False, remove_brand_shapes=None, compliance_report=
             raise ValueError('Word export contains unresolved tracked changes; resolve them in a separate copy first.')
         old=ET.tostring(root)
         before_root=copy.deepcopy(root)
-        set_font(root,stats);map_colors(root,stats)
+        set_font(root,stats,code);map_colors(root,stats)
         if tidy and name.startswith('ppt/slides/'):
             tidy_ppt(root,stats)
         elif tidy and doc and name!='word/styles.xml':
@@ -370,7 +413,7 @@ def _brand_office(data, tidy=False, remove_brand_shapes=None, compliance_report=
     if content_manifest(result)!=original:
         raise ValueError('Content check failed after formatting; no upload is permitted.')
     from brand_docs import apply
-    result,identity_stats=apply(result)
+    result,identity_stats=apply(result,data)
     # New header art has no text; all original business text and auxiliary text must survive.
     checked=content_manifest(result)
     for key in ('text','links','pictures','tables'):

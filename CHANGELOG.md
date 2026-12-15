@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.7.0
+
+Rebranding keeps the source's content, and says what it did in a few lines.
+
+- **Pictures and footers.** A picture, footer, date or bar is removed only when it repeats across
+  slides or comes from the old template. `report.md` lists everything removed. A slide's own
+  background picture stays behind its content, with text in a color that reads on it.
+- **Tables.** A table gets the brand's header only where the source has one. Cells whose color means
+  something, such as a red or green status, keep it. This applies to decks and documents.
+- **Slides.** Agenda numbers stay. A slide with no safe heading gets no title. 4:3 decks keep their
+  proportions. A subtitle stays clear of a two-line title, and content is not fitted to the margins
+  where that would hide words.
+- **Documents.** Templates carry equations, endnotes (as footnotes), list levels and numbering, field
+  links and right-to-left text. Anything without a place is named as not carried. A document with
+  unresolved tracked changes is refused.
+- **Failures.** When Google or LibreOffice fails after a file exists, the run ends `incomplete` and
+  names that file. Damaged files get a plain message.
+- **Shorter output.** A run prints a short result: about 280 tokens instead of 4,700. `--json` prints
+  the whole record. `guidance start` and the icon audit are shorter too.
+- **Icons.** A drawing that one color cannot show as drawn is left out, and the build says why.
+- **Updates.** An update is prepared before anything is switched and is undone if it fails. An older
+  version is installed over a newer one only with `--replace`. Python packages are pinned.
+
 ## 1.6.2
 
 Rebranded decks keep what the source showed.

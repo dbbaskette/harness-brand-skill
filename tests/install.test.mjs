@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,9 +58,49 @@ test('the installer refuses a folder that is not Harness Brand, and changes noth
   assert.match(run('install-mac.mjs', home, '--research', 'skip').stderr, /Rerun with --yes/);
 });
 
+/** This checkout as a repository of its own with everything committed, so a test can package it and change it. */
+function makeCheckout() {
+  const folder = mkdtempSync(join(tmpdir(), 'hb-checkout-'));
+  const git = (cwd, ...args) => {
+    const done = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout;
+  };
+  for (const name of git(ROOT, 'ls-files', '-z').split('\0')) if (name && existsSync(join(ROOT, name))) cpSync(join(ROOT, name), join(folder, name));
+  git(folder, 'init', '--quiet');
+  git(folder, 'add', '--all');
+  git(folder, 'commit', '--quiet', '--message', 'A release');
+  return { folder, head: git(folder, 'rev-parse', 'HEAD').trim() };
+}
+
+test('a release is packaged only from what is committed', () => {
+  const { folder, head } = makeCheckout();
+  const output = join(mkdtempSync(join(tmpdir(), 'hb-dist-')), 'dist');
+  const pack = () => spawnSync(process.execPath, [join(folder, 'scripts', 'package.mjs'), '--output', output], { encoding: 'utf8' });
+  const skill = readFileSync(join(folder, 'SKILL.md'), 'utf8');
+  writeFileSync(join(folder, 'SKILL.md'), `${skill}not committed\n`);
+  assert.equal(pack().status, 1);
+  assert.match(pack().stderr, /not as they are at HEAD, so nothing was packaged[^]*SKILL\.md/);
+  writeFileSync(join(folder, 'SKILL.md'), skill);
+  writeFileSync(join(folder, 'scripts', 'forgotten.mjs'), '');
+  assert.match(pack().stderr, /scripts\/forgotten\.mjs/, 'a file that was never added is named too');
+  assert.ok(!existsSync(output));
+  rmSync(join(folder, 'scripts', 'forgotten.mjs'));
+  writeFileSync(join(folder, 'tests', 'note.txt'), 'not shipped');
+  const done = pack();
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(JSON.parse(done.stdout).commit, head);
+});
+
+test('the worker\'s Python packages are pinned exactly, the ones they bring in included', () => {
+  const lines = readFileSync(join(ROOT, 'rebrand', 'requirements.txt'), 'utf8').trim().split('\n').filter((line) => !line.startsWith('#'));
+  for (const line of lines) assert.match(line, /^[A-Za-z0-9_.-]+==[0-9][0-9.]*$/);
+  assert.deepEqual(lines.map((line) => line.split('==')[0].toLowerCase()).sort(), ['lxml', 'pillow', 'python-docx', 'python-pptx', 'typing_extensions', 'xlsxwriter']);
+});
+
 test('a release is one zip with harness-brand/ at its root and a two-word checksum file', () => {
   const output = mkdtempSync(join(tmpdir(), 'hb-dist-'));
-  const done = spawnSync(process.execPath, [join(ROOT, 'scripts', 'package.mjs'), '--output', output], { encoding: 'utf8' });
+  const done = spawnSync(process.execPath, [join(makeCheckout().folder, 'scripts', 'package.mjs'), '--output', output], { encoding: 'utf8' });
   assert.equal(done.status, 0, done.stderr);
   const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const name = `harness-brand-${version}-mac.zip`;

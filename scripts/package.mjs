@@ -14,11 +14,16 @@ import { VERSION } from './version.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
+const git = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+
 /** Every shipped file, as [path inside the release, absolute path], in a stable order: the files
- *  Git tracks when this is a Git checkout, so nothing stray is shipped. */
+ *  Git tracks when this is a Git checkout, so nothing stray is shipped, and only when they are as
+ *  they are at HEAD, so a release is always a commit that can be found again. */
 function releaseFiles(root = ROOT) {
-  const tracked = spawnSync('git', ['ls-files', '-z', '--', ...SHIPPED], { cwd: root, encoding: 'utf8' });
+  const tracked = git(root, 'ls-files', '-z', '--', ...SHIPPED);
   if (tracked.status === 0 && tracked.stdout) {
+    const changed = git(root, 'status', '--porcelain', '--', ...SHIPPED);
+    if (changed.status !== 0 || changed.stdout) throw new Error(`These files are not as they are at HEAD, so nothing was packaged. Commit them or move them aside:\n${changed.stdout || changed.stderr}`);
     return tracked.stdout.split('\0').filter(path => path && shipped(path)).sort().map((path) => [path, join(root, path)]);
   }
   const found = [];
@@ -36,13 +41,17 @@ function releaseFiles(root = ROOT) {
 export function main(args) {
   const { values } = parseArgs({ args, options: { output: { type: 'string', default: join(ROOT, 'dist') } } });
   const output = resolve(values.output);
+  const files = releaseFiles();
+  const head = git(ROOT, 'rev-parse', 'HEAD');
   mkdirSync(output, { recursive: true });
   const name = `harness-brand-${VERSION}-mac.zip`;
-  const archive = writeZip(releaseFiles().map(([path, place]) => [`harness-brand/${path}`, readFileSync(place)]));
+  const archive = writeZip(files.map(([path, place]) => [`harness-brand/${path}`, readFileSync(place)]));
   writeFileSync(join(output, name), archive);
   writeFileSync(join(output, `${name}.sha256`), `${sha256(archive)}  ${name}\n`);
-  console.log(JSON.stringify({ version: VERSION, zip: join(output, name), sha256: sha256(archive), files: releaseFiles().length }, null, 2));
+  console.log(JSON.stringify({ version: VERSION, commit: head.status === 0 ? head.stdout.trim() : null, zip: join(output, name), sha256: sha256(archive), files: files.length }, null, 2));
   return 0;
 }
 
-if (process.argv[1] && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) {
+  try { process.exitCode = main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

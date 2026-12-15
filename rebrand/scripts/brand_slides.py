@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Single-brand identity pass using the vendored formatting engine."""
 from __future__ import annotations
-import argparse,copy,hashlib,json,sys
+import argparse,collections,copy,hashlib,json,re,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent/'vendor'))
 import identity_engine as engine
+from lxml import etree
 from pptx import Presentation
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,6 +16,8 @@ def image_only(tree,width,height):
     # Google export can store a real title as an ordinary text box, not a placeholder.
     if any(engine.text_of(e) for e in tree.iter(engine.P+'sp')):
         return False
+    # A slide that was only a background picture is delivered as that picture.
+    if any(engine.shape_name(e)=='source-background' for e in tree):return False
     return ORIGINAL_IMAGE_ONLY(tree,width,height)
 
 
@@ -50,6 +53,56 @@ class Restyler(engine.Restyler):
         super().__init__(*args,**kwargs)
         self.allowed_removals={}
         self.repairs=[]  # what slide_repairs kept intact, for the report
+        self.removed=[]  # what was taken off the slides, for the report
+        self.title_ids={};self.subtitle_ids={};self.kept_footers=[];self.typed_numbers=[]
+        import slide_compliance
+        self.template_pictures,self.shown_pictures=slide_compliance.picture_places(self.prs)
+
+    def old_art(self,n,digest,box):
+        """A picture is the old template's only if a layout or master uses it, or another slide shows
+        it in the same place. Any other picture may be the point of the slide and is kept."""
+        near=lambda a,b:all(abs(v-w)<=.03*self.sw for v,w in zip(a,b))
+        return digest is not None and (digest in self.template_pictures or any(m!=n and near(b,box) for m,b in self.shown_pictures.get(digest,())))
+
+    def remove_note(self,n,el,kind,text=None):
+        self.removed.append({'slide':n,'shape_id':compliance_id(el) if el is not None else None,'kind':kind,'text':text or engine.text_of(el).strip() or engine.shape_name(el)})
+
+    def keep_note(self,n,el,change,detail):
+        import slide_repairs
+        slide_repairs._note(self.repairs,n,el,change,detail)
+
+    def materialize_footers(self):
+        """Which footer texts stay. Page numbers, date fields and the line a template repeats are
+        replaced by the brand's; a source, a copyright notice or a date typed on one slide is the
+        author's, and keeps its place as ordinary text."""
+        super().materialize_footers()
+        footers=[(s,el,engine.ph_type(el),engine.text_of(el).strip()) for s in self.prs.slides for el in s.shapes._spTree if el.tag==engine.P+'sp' and engine.ph_type(el) in engine.FOOTER_PH]
+        repeated=collections.Counter(t for _,_,_,t in footers)
+        drawn={engine.text_of(e).strip() for m in self.prs.slide_masters for page in (m,*m.slide_layouts) for e in page.shapes._spTree}
+        for s,el,kind,words in footers:
+            if not words or repeated[words]>1 or words in drawn or any((f.get('type') or '').startswith('datetime') for f in el.iter(engine.A+'fld')):continue
+            if kind=='sldNum' and not re.search(r'[^\W\d_]{2,}',re.sub(r'(?i)\b(page|slide|of)\b','',words)):continue
+            if kind=='ftr' and not engine.LEGAL.search(words):continue  # the engine keeps these itself
+            properties=el.find(engine.P+'spPr')
+            if properties.find(engine.A+'xfrm') is None and (inherited:=self._inherited_xfrm(s,el)) is not None:properties.insert(0,copy.deepcopy(inherited))
+            self.kept_footers.append(el)
+
+    def find_typed_numbers(self):
+        """Page numbers typed by hand: the same distance from the slide's number at the same spot on
+        several slides. A digit that counts with others on its slide numbers a list or steps."""
+        places=collections.defaultdict(list)
+        for n,slide in enumerate(self.prs.slides,1):
+            digits=[int(t) for e,_ in engine.flat_shapes(slide.shapes._spTree) if e.tag==engine.P+'sp' and re.fullmatch(r'\d{1,3}',t:=engine.text_of(e).strip())]
+            for el in slide.shapes._spTree:
+                if not engine.Restyler._old_page_number(self,el) or engine.is_slide_number_box(el):continue
+                value=int(engine.text_of(el));b=engine.xfrm_box(el)
+                if not any(abs(value-d)==1 for d in digits):places[value-n].append((b,el,n))
+        near=lambda a,b:all(abs(v-w)<=.01*self.sw for v,w in zip(a[:2],b[:2]))
+        self.typed_numbers=[el for same in places.values() for b,el,n in same if any(m!=n and near(b,c) for c,_,m in same)]
+        for same in places.values():
+            for _,el,n in same:
+                if not any(el is e for e in self.typed_numbers):self.keep_note(n,el,'number kept','A number alone near the edge that does not count pages across the deck; delete it if it was a page number.')
+
     def recolor_and_fonts(self):
         self.keep_white_text()
         super().recolor_and_fonts()
@@ -86,6 +139,7 @@ class Restyler(engine.Restyler):
     def _old_page_number(self,el):
         if not super()._old_page_number(el):return False
         if engine.is_slide_number_box(el):return True
+        if not any(el is e for e in self.typed_numbers):return False
         # A typed digit standing on a small filled shape is a step badge ("1 Plan"), not a page
         # number. Removing it would drop content that the content check is told to expect gone.
         tree=next((a for a in el.iterancestors(engine.P+'spTree')),None)
@@ -136,6 +190,22 @@ class Restyler(engine.Restyler):
         if engine.text_of(el) or el.tag not in (engine.P+'sp',engine.P+'cxnSp'):return False
         b=engine.xfrm_box(el)
         return bool(b and b[2]>=.8*self.sw and b[3]<=.10*self.sh and b[1]+b[3]>=.90*self.sh)
+    def _in_use(self,slide,el):
+        """An arrow, or a band with the author's words or markers on it (a timeline), is content."""
+        parts=[el,*el.iter(engine.P+'sp',engine.P+'cxnSp')]
+        for part in parts:
+            geom=part.find(engine.P+'spPr/'+engine.A+'prstGeom');kind=geom.get('prst','') if geom is not None else ''
+            if 'arrow' in kind.lower() or kind in ('chevron','homePlate'):return True
+            if any((end:=part.find(engine.P+'spPr/'+engine.A+'ln/'+engine.A+t)) is not None and end.get('type','none')!='none' for t in ('headEnd','tailEnd')):return True
+        b=engine.xfrm_box(el);n=next(i for i,s in enumerate(self.prs.slides,1) if s.shapes._spTree is slide.shapes._spTree)
+        if not b or b[2]*b[3]>=.5*self.sw*self.sh:return False
+        head={self.title_ids.get(n),self.subtitle_ids.get(n)}-{None}
+        for e,q in engine.flat_shapes(slide.shapes._spTree):
+            if e.tag!=engine.P+'sp' or not q or e in parts or compliance_id(e) in head or engine.ph_type(e) in engine.FOOTER_PH or self._old_page_number(e) or engine.shape_name(e).startswith(engine.CHROME_PREFIX):continue
+            marker=engine.fill_of(e,self.scheme)[0]!='none' and q[2]<.1*self.sw and q[3]<.2*self.sh
+            if (engine.text_of(e) or marker) and b[0]<=q[0]+q[2]/2<=b[0]+b[2] and b[1]<=q[1]+q[3]/2<=b[1]+b[3]:return True
+        return False
+
     def _decorations(self,slide,role):
         found=super()._decorations(slide,role)
         # A gradient backing a photo/quote panel is content, not an old template frame.
@@ -154,19 +224,38 @@ class Restyler(engine.Restyler):
                 found.append(el)
             elif has_text and full and el.tag==engine.P+'sp' and engine.ph_type(el) is None:
                 found.append(el)
-        return [e for e in found if not engine.shape_name(e).startswith('source-layout:')]
+        import slide_compliance
+        n=next(i for i,s in enumerate(self.prs.slides,1) if s.shapes._spTree is tree);old=[]
+        for el in found:
+            blip=slide_compliance.own_picture(el)
+            if engine.shape_name(el).startswith(('source-layout:',slide_compliance.BACKGROUND)):continue
+            if blip is not None and not self.old_art(n,slide_compliance.picture_digest(slide.part,blip),engine.xfrm_box(el)):
+                self.kept_art.setdefault(n,{})[compliance_id(el)]=(el,'picture kept','Only this slide shows it, so it may be content. Remove it with --remove-brand-shape if it is old artwork.')
+            elif blip is None and self._in_use(slide,el):
+                self.kept_art.setdefault(n,{})[compliance_id(el)]=(el,'artwork kept','An arrow, or a band with words or markers on it, is content.')
+            else:old.append(el)
+        return old
 
     def slides(self,roles):
+        self.kept_art={};self.find_typed_numbers();set_aside=[]
+        for el in self.kept_footers:
+            # Out of the engine's sight while it clears footers, then lifted clear like the rest.
+            ph=el.find('.//'+engine.P+'nvPr/'+engine.P+'ph');set_aside.append((ph.getparent(),ph));ph.getparent().remove(ph)
         for i,s in enumerate(self.prs.slides,1):
             allowed=set()
             for el in s.shapes._spTree:
                 pt=engine.ph_type(el)
+                if any(el is e for e in self.kept_footers):self.keep_note(i,el,'footer text kept','Only this slide has it, so it stays as ordinary text above the brand footer.')
                 identity=(pt in engine.FOOTER_PH and (pt!='ftr' or engine.LEGAL.search(engine.text_of(el)))) or self._old_page_number(el)
                 if identity:
                     cn=el.find('.//'+engine.P+'cNvPr')
                     if cn is not None:allowed.add(cn.get('id'))
+                    if engine.text_of(el).strip() and not engine.is_slide_number_box(el) and pt!='sldNum':
+                        self.remove_note(i,el,'page number' if pt is None else 'date' if pt=='dt' else 'footer')
             for el in self._decorations(s,roles[i]):
                 if engine.text_of(el):raise ValueError('Decoration detection attempted to remove content text.')
+                import slide_compliance
+                self.remove_note(i,el,'artwork' if slide_compliance.own_picture(el) is None else 'picture')
                 for cn in el.iter(engine.P+'cNvPr'):allowed.add(cn.get('id'))
             for item in (self.o.get('remove') or '').split(','):
                 if ':' not in item:continue
@@ -177,16 +266,28 @@ class Restyler(engine.Restyler):
                     if engine.shape_name(el)!=name:continue
                     if engine.text_of(el) or el.tag==engine.P+'graphicFrame':
                         raise ValueError('Explicit identity removal must be artwork, not text/chart content.')
-                    found=True
+                    found=True;self.remove_note(i,el,'requested')
                     for cn in el.iter(engine.P+'cNvPr'):allowed.add(cn.get('id'))
                 if not found:raise ValueError(f'Brand artwork not found on slide {i}: {name}')
             self.allowed_removals[i]=allowed
+        for n,kept in self.kept_art.items():
+            for el,change,detail in kept.values():self.keep_note(n,el,change,detail)
         super().slides(roles)
+        for parent,ph in set_aside:ph.set('type','ftr');parent.insert(0,ph)
+        for i,s in enumerate(self.prs.slides,1):
+            if any(e is el for e in s.shapes._spTree for el in self.kept_footers):self._lift_footer_text(s,i)
+
+    def tables(self):
+        # Cells whose fill means something keep it; visual_rules makes their words readable.
+        kept=[(cell,copy.deepcopy(cell)) for _,cells in self.table_marks.values() for cell in cells]
+        super().tables()
+        for cell,was in kept:
+            for child in list(cell):cell.remove(child)
+            cell.extend(list(was))
 
 
 def finish_styles(prs,restyler,roles,protected,title_ids):
     """Retain syntax colors, repair bullet contrast, and recognize exported text-box headings."""
-    from lxml import etree
     for i,slide in enumerate(prs.slides,1):
         tree=slide.shapes._spTree
         for el in list(tree.iter(engine.P+'graphicFrame')):
@@ -240,7 +341,7 @@ def apply(source,output,remove=None,template_plan=None):
     statements={i:compliance.sid(el) for i,slide in enumerate(prs.slides,1) if roles[i]=='content' and i not in plan and (el:=compliance.is_statement(slide)) is not None}
     compliance.preserve_layout_text(prs,roles)
     compliance.preserve_sidebar_layouts(prs,roles)
-    title_ids={i:compliance.sid(h) for i,slide in enumerate(prs.slides,1) if (h:=compliance.heading(slide)) is not None}
+    title_ids={i:compliance.sid(h) for i,slide in enumerate(prs.slides,1) if (h:=compliance.heading(slide,low=roles[i]!='content')) is not None}
     # A big number in the title placeholder is the slide's statistic: keep its size, place and
     # weight by not treating it as the heading (such a slide has no heading of its own).
     canvas=960*12700/prs.slide_width
@@ -260,13 +361,7 @@ def apply(source,output,remove=None,template_plan=None):
     for n,item in plan.items():
         title_ids[n]=str(item['title'])
         if item.get('subtitle') is not None:subtitle_ids[n]=str(item['subtitle'])
-    before=snapshot(prs);covered=compliance.hidden_text(prs)
-    original_title_colors={}
-    for n,slide in enumerate(prs.slides,1):
-        h=compliance.heading(slide)
-        if h is not None:
-            colors=[e.get('val') for rp in engine.run_props(h) for e in rp.findall(engine.A+'solidFill/'+engine.A+'srgbClr')]
-            if colors and len(set(colors))==1:original_title_colors[n]=colors[0]
+    covered=compliance.hidden_text(prs)
     protected={};image_backdrops=[]
     syntax_colors={}
     for i,slide in enumerate(prs.slides,1):
@@ -285,7 +380,20 @@ def apply(source,output,remove=None,template_plan=None):
                     syntax_colors['syntax-'+c.get('val')]= '#'+c.get('val')
 
     restyler=Restyler(prs,profile,'light',spec,str(PROFILE),{'remove':remove,'_src':str(source)})
-    restyler.title_ids=title_ids
+    restyler.title_ids=title_ids;restyler.subtitle_ids=subtitle_ids
+    made,replaced=compliance.keep_background_pictures(prs,restyler.old_art)
+    for n in replaced:restyler.remove_note(n,None,'picture','background picture')
+    for n,ident in made.items():
+        restyler.keep_note(n,compliance.shape_with(prs.slides[n-1].shapes._spTree,ident),'background picture kept','Only this slide has it, so it is now a picture behind the content; the brand\'s ground lies under it.')
+    before=snapshot(prs)
+    # Read before anything is recoloured: what the source's tables and text colours say.
+    restyler.table_marks={t:compliance.table_marks(t,restyler.scheme) for slide in prs.slides for t in slide.shapes._spTree.iter(engine.A+'tbl')}
+    table_fills={t:{c:copy.deepcopy(c.find(engine.A+'tcPr/'+engine.A+'solidFill')) for c in cells} for t,(_,cells) in restyler.table_marks.items()}
+    source_colors={}
+    for n,slide in enumerate(prs.slides,1):
+        for el in slide.shapes._spTree.iter(engine.P+'sp'):
+            colors={engine.resolve_color(f[0],restyler.scheme)[0] for rp in engine.run_props(el) if (f:=rp.find(engine.A+'solidFill')) is not None and len(f)}
+            if len(colors)==1 and None not in colors:source_colors[n,compliance_id(el)]=colors.pop().lstrip('#')
     if statistics:restyler.report['statistic_titles_preserved']+=len(statistics)
     if dropped:restyler.report['empty_placeholders_removed']+=dropped
     restyler.run(roles)
@@ -295,16 +403,27 @@ def apply(source,output,remove=None,template_plan=None):
     for el in image_backdrops:
         engine.set_fill(el.find(engine.P+'spPr'),RULES['dark_backdrop'])
         restyler.report['dark_image_backdrops_preserved']+=1
+    for table,fills in table_fills.items():
+        # Two source colours that landed on one brand colour would no longer tell cells apart.
+        now=lambda f:(f[0].get('val') or '').lower() if f is not None and len(f) else None
+        pairs={(etree.tostring(f[0]) if f is not None and len(f) else None,now(c.find(engine.A+'tcPr/'+engine.A+'solidFill'))) for c,f in fills.items()}
+        if len({b for _,b in pairs})<len({a for a,_ in pairs}):
+            for c,f in fills.items():
+                mapped=c.find(engine.A+'tcPr/'+engine.A+'solidFill')
+                if f is not None and mapped is not None:
+                    hexa=engine.resolve_color(f[0],restyler.scheme)[0]
+                    if hexa:engine.set_fill(c.find(engine.A+'tcPr'),hexa,before=('headers','extLst'));syntax_colors['cell-'+hexa.lstrip('#')]='#'+hexa.lstrip('#')
     prs=compliance.attach_template(prs,roles,restyler.report)
     shadowless=[]
-    compliance.visual_rules(prs,roles,title_ids,restyler.report,subtitle_ids,shadowless)
+    compliance.visual_rules(prs,roles,title_ids,restyler.report,subtitle_ids,shadowless,restyler.table_marks)
     compliance.place_statements(prs,statements,restyler.report)
     # Repair what the identity pass itself would damage: shapes that vanish without their
     # shadow, and a subtitle pushed away from its title.
     import slide_repairs
     slide_repairs.restore_outlines(prs,roles,shadowless,restyler.scheme,restyler.spec,restyler.report,restyler.repairs)
     stacked=slide_repairs.stack_subtitles(prs,roles,title_ids,subtitle_ids,restyler.report,restyler.repairs)
-    compliance.fit_content(prs,{n:r for n,r in roles.items() if n not in plan},title_ids,restyler.report,keep=stacked)
+    undone=compliance.fit_content(prs,{n:r for n,r in roles.items() if n not in plan},title_ids,restyler.report,keep=stacked,subtitle_ids=subtitle_ids)
+    for n in undone or ():slide_repairs._note(restyler.repairs,n,None,'content not fitted to the margins','Fitting it would have hidden words behind a shape, so it keeps its source place.',False)
     for slide in prs.slides:
         for el in slide.shapes._spTree.iter(engine.P+'sp'):
             if not engine.shape_name(el).startswith('brand:'):compliance.fit_single_line(el,restyler.report)
@@ -317,6 +436,8 @@ def apply(source,output,remove=None,template_plan=None):
             if el.tag!=engine.P+'sp' or engine.shape_name(el).startswith('brand:'):continue
             body=el.find(engine.P+'txBody')
             bg=engine.backdrop(flat,k,'ffffff',restyler.scheme,engine.template_under(slide))
+            ground=compliance.picture_under(flat,k,restyler.scheme) if body is not None and not bg and engine.text_of(el).strip() else None
+            is_title=compliance.sid(el)==title_ids.get(n)
             if body is not None and bg:
                 restyler._fix_runs(body,bg,title=False,slide=n)
                 # Brand rules prohibit white on bright cyan/cobalt even at large sizes.
@@ -325,9 +446,19 @@ def apply(source,output,remove=None,template_plan=None):
                     fill=rp.find(engine.A+'solidFill/'+engine.A+'srgbClr')
                     if fill is not None and fill.get('val','').lower()=='ffffff' and engine.contrast('ffffff',bg)<4.5:
                         restyler._run_color(rp,'#000000');restyler.report['light_fill_contrast_fixed']+=1
-            elif body is not None and compliance.sid(el)==title_ids.get(n) and n in original_title_colors:
-                # Keep known source contrast on photographs; pixels cannot be audited as a solid fill.
-                compliance.style_text(el,color=original_title_colors[n])
+            elif ground and (ink:=compliance.ink_on_picture(slide,el,flat[k][1],ground,source_colors.get((n,compliance.sid(el))),is_title)):
+                # Words on a photograph: the colour that reads on the pixels under them.
+                colour,reads=ink
+                if reads is not None and reads<2:
+                    words=engine.text_of(el).strip()[:40]
+                    if engine.shape_name(ground[0])==compliance.BACKGROUND:
+                        raise ValueError(f'The background picture on slide {n} is too mixed under the words “{words}” for any text colour to read on it. Put the words on a filled shape in the source, then run again.')
+                    slide_repairs._note(restyler.repairs,n,el,'text on a picture','No text colour reads well on the picture under it.',False)
+                for rp in engine.run_props(body):restyler._run_color(rp,colour)
+                restyler.report['photo_title_colors_retained' if is_title else 'photo_text_colors_set']+=1
+            elif is_title and body is not None and not ground and (n,compliance.sid(el)) in source_colors:
+                # Keep known source contrast on fills that cannot be measured.
+                compliance.style_text(el,color=source_colors[n,compliance.sid(el)])
                 restyler.report['photo_title_colors_retained']+=1
     compliance.tag_titles(prs,roles,{**title_ids,**statements},restyler.report)
     after=snapshot(prs)
@@ -362,6 +493,7 @@ def apply(source,output,remove=None,template_plan=None):
     rules_report['exact_template_match']=False  # native visual and role review are still required
     # Listed in the report so every repair to the source layout can be checked.
     if restyler.repairs:rules_report['layout_repairs']=restyler.repairs
+    if restyler.removed:rules_report['removed']=restyler.removed
     return {'changes':dict(restyler.report),'notes':restyler.notes,'audit':audit,
             'compliance':rules_report,'content_verified':True,'replaced_identity_shapes':{str(k):sorted(v) for k,v in restyler.allowed_removals.items() if v}}
 

@@ -151,12 +151,15 @@ def stack_subtitles(prs,roles,title_ids,subtitle_ids,stats,log):
     for n,slide in enumerate(prs.slides,1):
         if roles[n]!='content':continue
         tree=slide.shapes._spTree
-        if any(E.shape_name(e)=='source-layout:sidebar' for e in tree):continue
+        if any(E.shape_name(e)=='source-layout:sidebar' or C.is_ground(e,prs.slide_width,prs.slide_height) for e in tree):continue
         head=C.shape_with(tree,title_ids.get(n))
         sub=C.shape_with(tree,(subtitle_ids or {}).get(n))
         if head is None or sub is None or not E.text_of(sub).strip() or _rotated(head) or _rotated(sub):continue
         h,s=C.shape_box(head),C.shape_box(sub)
         if not h or not s:continue
+        # A title that kept two lines can run past the bottom of its own box.
+        said=C.wrapped_box(head)
+        if said[3]>1.5*C.type_size(head)*1.2*PT:h=(*h[:3],max(h[3],said[1]+said[3]-h[1]))
         # The template intentionally offsets subtitle x by about 1 pt and overlaps
         # the header boxes slightly; preserve those inspected native slots.
         if RULES.get('alignment_mode')=='text-roles' and all(abs(actual-target*PT)<=PT for actual,target in zip(h[:2],tb[:2])) and all(abs(actual-target*PT)<=PT for actual,target in zip(s[:2],sb[:2])):

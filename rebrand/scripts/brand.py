@@ -31,6 +31,14 @@ class BrandError(Exception):
     pass
 
 
+EXPECTED=(BrandError,ValueError,OSError,subprocess.SubprocessError)
+
+
+def plain(exc):
+    """The failure as a sentence: ours as written, anything else named as unexpected."""
+    return str(exc) if isinstance(exc,EXPECTED) else f'An unexpected failure stopped the run ({type(exc).__name__}: {exc}).'
+
+
 def file_id(value):
     value = value.strip()
     if re.fullmatch(r'[A-Za-z0-9_-]+', value):
@@ -202,7 +210,8 @@ def brand(api, source, *, tidy=False, dry_run=False, folder=None, progress=None,
             'format':kind,'brand':BRAND['name'],'tidy':tidy,'changes':changes,'warnings':warnings}
     if compliance:result['compliance']=compliance
     result['visual_review']='required'
-    result['local_content_verified']=True
+    from reporting import content_removed
+    result['local_content_verified']=not content_removed(compliance)
     if source_file:result['source_file']=source_file
     def retain_preview():
         path=artifact('branded'+extension,branded)
@@ -267,8 +276,8 @@ def brand(api, source, *, tidy=False, dry_run=False, folder=None, progress=None,
         if review and result['visual_review']['status']!='passed':result['status']='branded_with_exceptions'
         if review and result['visual_review']['status'] in ('not_completed','regression_found'):result['status']='review_incomplete'
         return completed(result)
-    except (BrandError,ValueError,OSError) as exc:
-        result.update(status='incomplete',content_verified=False,error=str(exc))
+    except Exception as exc:   # the copy exists: whatever went wrong, its link must reach the report
+        result.update(status='incomplete',content_verified=False,error=plain(exc))
         return completed(result)
 
 
@@ -330,28 +339,34 @@ def document(api, source, ident, *, output='both', folder=None, name=None, run_d
         if placed is not None:
             from document_pages import page_texts, locate
             stage('rendering_pages')
-            pdf=path.with_suffix('.pdf');pages=page_texts(path,pdf)
+            pdf=path.with_suffix('.pdf')
+            try:pages=page_texts(path,pdf)
+            except (OSError,subprocess.SubprocessError):pages=None
             if pages is None:
                 result['layout']={**placed,'rendered':False}
-                result['warnings'].append('LibreOffice or pdftotext was not found, so the pages were not rendered: where the sidebars and page breaks fall is unchecked.')
+                result['warnings'].append('LibreOffice or pdftotext was not found or failed, so the pages were not rendered: where the sidebars and page breaks fall is unchecked.')
             else:
                 result['layout']={**placed,'rendered':True,**locate(pages,report,layout)};result['outputs']['pdf']=str(pdf.resolve())
                 if result['layout']['sidebars_sharing_a_page']:
                     result['warnings'].append('Two sidebars landed on page '+', '.join(map(str,result['layout']['sidebars_sharing_a_page']))+' and will overlap; move one to a later heading or add a page break.')
     if output in ('google','both'):
-        stage('creating_native_copy')
-        native='application/vnd.google-apps.document';office=FORMATS[native][1]
-        made=api.import_native(data,final,native,office,folder);target=made.get('id')
-        if not target or target==origin:raise BrandError('Google did not return a distinct output ID. Inspect Drive before retrying.')
-        result.update(file_id=target,url=made.get('webViewLink'));result['outputs']['google']=made.get('webViewLink')
-        if progress:progress({'status':'copy_created','file_id':target,'url':made.get('webViewLink')})
-        stage('verifying_native_copy')
-        check,back=settled_export(api,target,native,office)
-        (directory/'returned.docx').write_bytes(back);result['returned_file']=str((directory/'returned.docx').resolve())
-        problems=returned(back,expected)
-        result['content_verified']=not problems
-        if problems:result.update(status='incomplete',error='Google conversion changed checked content: '+'; '.join(problems)+'. The Word file is complete; review the Google copy.')
-        result['warnings'].append("Google Docs keeps the words, styles, tables and pictures but not Word's page design exactly: the cover artwork, headers and footers can shift. The Word file is the faithful one.")
+        try:
+            stage('creating_native_copy')
+            native='application/vnd.google-apps.document';office=FORMATS[native][1]
+            made=api.import_native(data,final,native,office,folder);target=made.get('id')
+            if not target or target==origin:raise BrandError('Google did not return a distinct output ID. Inspect Drive before retrying.')
+            result.update(file_id=target,url=made.get('webViewLink'));result['outputs']['google']=made.get('webViewLink')
+            if progress:progress({'status':'copy_created','file_id':target,'url':made.get('webViewLink')})
+            stage('verifying_native_copy')
+            check,back=settled_export(api,target,native,office)
+            (directory/'returned.docx').write_bytes(back);result['returned_file']=str((directory/'returned.docx').resolve())
+            problems=returned(back,expected)
+            result['content_verified']=not problems
+            if problems:result.update(status='incomplete',error='Google conversion changed checked content: '+'; '.join(problems)+'. The Word file is complete; review the Google copy.')
+            result['warnings'].append("Google Docs keeps the words, styles, tables and pictures but not Word's page design exactly: the cover artwork, headers and footers can shift. The Word file is the faithful one.")
+        except Exception as exc:
+            if not result['outputs']:raise   # nothing finished: an ordinary error
+            result.update(status='incomplete',content_verified=False,error=plain(exc)+(' The Word file is complete.' if 'word' in result['outputs'] else '')+(' Review the Google copy.' if result.get('file_id') else ' No Google copy was confirmed; inspect Drive before retrying.'))
     result['elapsed_seconds']=round(time.monotonic()-started,2)
     return result
 
@@ -362,10 +377,10 @@ def main(argv=None):
     parser.add_argument('source',help='Google Slides/Docs URL or Drive file ID; with --document, also a local .docx or .md file')
     parser.add_argument('--document',help="Flow the source into one of the brand's Word document templates, by ID (for example white-paper-tech)")
     parser.add_argument('--output',choices=('word','google','both'),default='both',help='With --document: a Word file, a Google Doc, or both (default)')
-    parser.add_argument('--layout',help='With --document: a JSON file naming what goes in the template\'s sidebars, icon row and page breaks; see references/rebranding.md')
+    parser.add_argument('--layout',help='With --document: a JSON file naming what goes in the template\'s sidebars, icon row and page breaks; see references/document-templates.md')
     parser.add_argument('--preview',help='Save the locally branded PPTX/DOCX for visual review (combine with --dry-run)')
-    parser.add_argument('--template-plan',help='Inspected slide roles and text shape IDs; see references/template-alignment.md')
-    parser.add_argument('--icon-map',help='JSON map of inspected functional icons to bundled icon IDs; see references/icons.md')
+    parser.add_argument('--template-plan',help='Inspected slide roles and text shape IDs; see the template alignment guidance in the `references` folder `rebrand status` names, when the brand has any')
+    parser.add_argument('--icon-map',help='JSON map of inspected functional icons to bundled icon IDs; see the icon guidance in the `references` folder `rebrand status` names, when the brand has any')
     parser.add_argument('--name',help='Explicit output name; default: original-branded')
     parser.add_argument('--remove-brand-shape',action='append',default=[],help='Inspected old logo artwork: SLIDE_NUMBER:EXACT_SHAPE_NAME; repeatable')
     parser.add_argument('--tidy',action='store_true',help='Normalize document paragraph spacing; no redesign')
@@ -376,6 +391,7 @@ def main(argv=None):
     parser.add_argument('--reviewer',choices=('auto','claude','codex'),default='auto',help='Harness that reviews with --review; auto is the one this command was called from')
     parser.add_argument('--run-dir',help='New private directory for readable reports and review artifacts; defaults to a new folder in rebrand-runs/ beside the installed Harness Brand (runs/ in a checkout)')
     parser.add_argument('--account',help='Existing gcloud account; does not switch the active account')
+    parser.add_argument('--json',action='store_true',help='Print the whole record that result.json holds, not the short result')
     args=parser.parse_args(argv)
     run_dir=None;owns_run=False
     try:
@@ -418,12 +434,13 @@ def main(argv=None):
             result=brand(api,source,tidy=args.tidy,dry_run=args.dry_run,folder=args.folder,
                          remove_brand_shapes=args.remove_brand_shape,preview=args.preview,name=args.name,review=args.review,run_dir=run_dir,
                          progress=progress,icon_map=icon_map,template_plan=template_plan)
-        from reporting import save
+        from reporting import printed,save
         save(result,run_dir)
-        print(json.dumps(result,indent=2))
+        print(json.dumps(result if args.json else printed(result),indent=2))
         return 0 if result['status'] in ('branded','branded_with_exceptions','preview','verified') else 1
-    except (BrandError,ValueError,OSError,subprocess.SubprocessError) as exc:
-        result={'status':'error','error':str(exc)}
+    except Exception as exc:
+        if not isinstance(exc,EXPECTED) and not (owns_run and (run_dir/'checkpoint.json').exists()):raise
+        result={'status':'error','error':plain(exc)}
         if owns_run:
             checkpoint=run_dir/'checkpoint.json'
             if checkpoint.exists():result.update(json.loads(checkpoint.read_text()),status='incomplete',error=str(exc))

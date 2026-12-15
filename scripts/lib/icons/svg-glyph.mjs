@@ -1,14 +1,20 @@
 // One SVG drawing as one single-colour glyph: a list of paths in the 0 to 100 box, each
-// filled even-odd on its own and all painted together, so overlapping shapes add up.
+// filled even-odd on its own and all painted together, so overlapping shapes add up. A drawing
+// that would look different that way (lines, shapes cut out in another colour) is skipped.
 import { all, parseXml, walk } from '../xml.mjs';
 import {
   IDENTITY, bounds, format, multiply, parsePath, parseTransform, round, transformSegments,
 } from '../svg-path.mjs';
+import { edges, length, shared, spans } from '../svg-spans.mjs';
 
 const NOT_DRAWN = new Set(['defs', 'mask', 'clipPath', 'title', 'desc', 'metadata', 'style',
   'symbol', 'linearGradient', 'radialGradient', 'pattern', 'filter']);
 const GROUPS = new Set(['g', 'svg', 'a']);
 const CONTAINER = 0.95;   // a shape this much of the view box wide and high may be a container
+const ROWS = 200;         // lines across the drawing on which two fills are compared
+const VISIBLE = 0.0005;   // a difference smaller than this share of the view box is not seen
+const THIN = 0.01;        // nor is an edge line this thin, beside the view box, in the fill's own colour
+const APART = 1.5;        // two colours with at least this contrast can be told apart
 const UNREAD = 'it uses <use>, a clip path, a style sheet or a drawing inside another, which are not read';
 
 function style(node, name) {
@@ -38,6 +44,41 @@ function clear(fill) {
 }
 
 const black = (fill) => /^(#000|#000000|black|rgb\(0%?,0%?,0%?\))$/.test(plain(fill));
+
+const NAMED = { white: [255, 255, 255], black: [0, 0, 0], currentcolor: [0, 0, 0] };
+
+/** [red, green, blue, alpha] of a colour, or null for one not read here (a name, a gradient). */
+function channels(colour) {
+  if (NAMED[colour]) return [...NAMED[colour], 1];
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(colour)?.[1];
+  if (hex) {
+    const pairs = hex.length < 6 ? [...hex].map((c) => c + c) : hex.match(/../g);
+    const v = pairs.map((pair) => parseInt(pair, 16));
+    return [v[0], v[1], v[2], v.length > 3 ? v[3] / 255 : 1];
+  }
+  const parts = /^rgba?\(([^)]*)\)$/.exec(colour)?.[1].split(/[,/]/);
+  if (!parts || parts.length < 3) return null;
+  const v = parts.slice(0, 3).map((part) => (part.endsWith('%') ? amount(part) * 255 : parseFloat(part)));
+  return v.every(Number.isFinite) ? [...v, parts.length > 3 ? amount(parts[3]) : 1] : null;
+}
+
+/** How light a colour is on white paper, 0 to 1, or null when it is not read. */
+function lightness(colour, opacity) {
+  const c = channels(colour);
+  if (!c) return null;
+  const alpha = c[3] * opacity;
+  const [r, g, b] = c.slice(0, 3).map((v) => {
+    const s = (v * alpha + 255 * (1 - alpha)) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function apart(a, b) {
+  if (a.fill === b.fill && a.opacity === b.opacity) return false;
+  if (a.light === null || b.light === null) return true;
+  return (Math.max(a.light, b.light) + 0.05) / (Math.min(a.light, b.light) + 0.05) >= APART;
+}
 
 function viewBox(root) {
   const v = String(root.attrs.viewBox ?? '').trim().split(/[\s,]+/).map(Number);
@@ -86,6 +127,8 @@ function outline(node) {
       const rx = measure(node, 'rx'); const ry = measure(node, 'ry');
       return rx > 0 && ry > 0 ? ellipse(measure(node, 'cx'), measure(node, 'cy'), rx, ry) : null;
     }
+    case 'line':
+      return `M${measure(node, 'x1')} ${measure(node, 'y1')} L${measure(node, 'x2')} ${measure(node, 'y2')}`;
     case 'polygon':
     case 'polyline': {
       const v = String(node.attrs.points ?? '').trim().split(/[\s,]+/).filter(Boolean).map(Number);
@@ -99,17 +142,25 @@ function outline(node) {
   }
 }
 
-// `paint` carries what children inherit: fill, stroke, fillOpacity, visibility, and hidden
-// (an ancestor with opacity 0).
+const UNDRAWN = { text: 'it has text in it', image: 'it has a picture in it',
+  foreignObject: 'it has a web page in it', switch: 'it has alternative drawings' };
+
+// `paint` carries what children inherit: fill, stroke, their opacity, width and rule,
+// visibility, the opacity of the groups around them, and hidden (an ancestor with opacity 0).
 function collect(node, matrix, paint, masks, out, inMask) {
   for (const child of node.children) {
     if (NOT_DRAWN.has(child.name) || style(child, 'display') === 'none') continue;
     const here = multiply(matrix, parseTransform(child.attrs.transform));
     const opacity = style(child, 'opacity');
+    const alpha = (text) => { const v = amount(text ?? 1); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; };
     const inherited = {
       fill: style(child, 'fill') ?? paint.fill,
       stroke: style(child, 'stroke') ?? paint.stroke,
       fillOpacity: style(child, 'fill-opacity') ?? paint.fillOpacity,
+      strokeOpacity: style(child, 'stroke-opacity') ?? paint.strokeOpacity,
+      strokeWidth: style(child, 'stroke-width') ?? paint.strokeWidth,
+      fillRule: style(child, 'fill-rule') ?? paint.fillRule,
+      opacity: (paint.opacity ?? 1) * alpha(opacity),
       visibility: style(child, 'visibility') ?? paint.visibility,
       hidden: paint.hidden || (opacity !== undefined && amount(opacity) === 0),
     };
@@ -122,19 +173,52 @@ function collect(node, matrix, paint, masks, out, inMask) {
       collect(child, here, inherited, masks, out, inMask);
       continue;
     }
+    const shown = !inherited.hidden && inherited.visibility !== 'hidden' && inherited.visibility !== 'collapse';
+    if (UNDRAWN[child.name] && shown) throw new Error(UNDRAWN[child.name]);
     const d = outline(child);
     if (d === null) continue;
     const fill = inherited.fill ?? '#000000';
-    const shown = !inherited.hidden && inherited.visibility !== 'hidden' && inherited.visibility !== 'collapse';
     const filled = !clear(fill) && !(inherited.fillOpacity !== undefined && amount(inherited.fillOpacity) === 0);
+    const given = parseFloat(inherited.strokeWidth ?? 1);
+    const width = (Number.isFinite(given) ? given : 1) * Math.sqrt(Math.abs(here[0] * here[3] - here[1] * here[2]));
     out.push({
       segs: transformSegments(parsePath(d), here),
-      painted: shown && filled,
+      painted: shown && filled && child.name !== 'line',
       fill: plain(fill),
+      opacity: inherited.opacity * alpha(inherited.fillOpacity),
+      light: lightness(plain(fill), inherited.opacity * alpha(inherited.fillOpacity)),
+      rule: inherited.fillRule === 'evenodd' ? 'evenodd' : 'nonzero',
       inMask,
-      stroked: shown && Boolean(inherited.stroke && inherited.stroke !== 'none'),
+      stroked: shown && Boolean(inherited.stroke) && !clear(inherited.stroke)
+        && width > 0 && alpha(inherited.strokeOpacity) > 0,
+      stroke: plain(inherited.stroke),
+      width,
     });
   }
+}
+
+/** Why these shapes, in painting order, look different as one glyph; null when they do not. */
+function mismatch(shapes, box) {
+  const rows = Array.from({ length: ROWS }, (_, n) => box.y + ((n + 0.5) / ROWS) * box.h);
+  const seen = (each) => (rows.reduce((sum, _, n) => sum + each(n), 0) / ROWS) * box.h > VISIBLE * box.w * box.h;
+  const covered = shapes.map((shape) => {
+    const lines = edges(shape.segs);
+    return { shape, lines, rows: rows.map((y) => spans(lines, y, shape.rule)) };
+  });
+  for (const { shape, lines, rows: filled } of covered) {
+    if (shape.rule === 'nonzero' && seen((n) => length(filled[n]) - length(spans(lines, rows[n], 'evenodd')))) {
+      return 'parts of one shape overlap and would turn into holes';
+    }
+  }
+  for (let over = 1; over < covered.length; over += 1) {
+    for (let under = 0; under < over; under += 1) {
+      const [a, b] = [covered[under], covered[over]];
+      if (apart(a.shape, b.shape) && seen((n) => shared(a.rows[n], b.rows[n]))) {
+        return 'one shape is drawn over another in a different colour, which one colour cannot show';
+      }
+    }
+  }
+  return null;
 }
 
 /** {paths, bounds} for the drawing, or {skip: why it cannot be one glyph}. `fill` is the
@@ -161,7 +245,7 @@ export function convertSvg(text, { fill = 1 } = {}) {
   try {
     collect(root, parseTransform(root.attrs.transform), {}, masks, shapes, false);
   } catch (error) {
-    return { skip: `its drawing cannot be read: ${error.message}` };
+    return { skip: Object.values(UNDRAWN).includes(error.message) ? error.message : `its drawing cannot be read: ${error.message}` };
   }
   if (shapes.some((shape) => shape.painted && shape.inMask && black(shape.fill))) {
     return { skip: 'its mask cuts holes with black shapes, which a glyph cannot hold' };
@@ -183,6 +267,19 @@ export function convertSvg(text, { fill = 1 } = {}) {
   const others = unique.filter((shape) => !container(shape));
   const used = new Set(others.map((shape) => shape.fill));
   const glyph = others.length ? unique.filter((shape) => !container(shape) || used.has(shape.fill)) : unique;
+  const kept = new Set(glyph.map((shape) => format(shape.segs)));
+  const dropped = (shape) => shape.painted && !kept.has(format(shape.segs));
+  if (shapes.some((shape) => shape.stroked && !dropped(shape)
+    && !(shape.painted && shape.stroke === shape.fill && shape.width <= THIN * Math.max(box.w, box.h)))) {
+    return { skip: 'it is partly drawn with lines, which a glyph cannot hold' };
+  }
+  const drawn = painted.filter((shape) => !dropped(shape));
+  const different = mismatch(drawn, box);
+  if (different) return { skip: different };
+  const white = (shape) => shape.light !== null && shape.light > 0.9;
+  if (drawn.length === painted.length && drawn.some(white) && !drawn.every(white)) {
+    return { skip: 'it has white shapes beside coloured ones, which one colour cannot show' };
+  }
   const scale = (100 * fill) / Math.max(box.w, box.h);
   const fit = [scale, 0, 0, scale, (100 - box.w * scale) / 2 - box.x * scale,
     (100 - box.h * scale) / 2 - box.y * scale];

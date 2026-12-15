@@ -167,6 +167,9 @@ for SVG files).
   transforms, as one path of the glyph. An exact repeat is dropped.
 - Shapes that are hidden, or filled with no colour or a fully transparent one, are left
   out. A drawing made only of lines, with no filled shapes, cannot be a glyph.
+- A drawing that would look different in one colour is left out, and the build says why: it
+  is partly drawn with lines, has text or a picture in it, has a shape over another in a
+  colour that can be told apart, or has parts of one shape that overlap and would become holes.
 - A shape drawn through a mask takes the mask's shapes as the glyph. A mask that cuts holes
   with black shapes cannot be held, and the icon is left out.
 - A shape at least 95% of the view box wide and high, in a colour no other shape uses, is

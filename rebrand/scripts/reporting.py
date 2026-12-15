@@ -15,6 +15,21 @@ def categorize(compliance):
     return groups
 
 
+def content_removed(compliance):
+    """What was taken off the slides that carried words, numbers or a picture. Plain bars and
+    artwork the person named are listed too, but do not qualify the content check."""
+    return [e for e in compliance.get('removed',[]) if e['kind'] not in ('artwork','requested')]
+
+
+def removed_rows(entries):
+    """One row per thing: the same footer on ten slides is one line."""
+    grouped={}
+    for e in entries:
+        key=(e['kind'],e['text'] if e['kind']!='page number' else '');grouped.setdefault(key,[]).append(e)
+    for (kind,text),items in grouped.items():
+        yield ', '.join(str(n) for n in sorted({e['slide'] for e in items})),kind,text or 'typed page numbers '+', '.join(e['text'] for e in items)
+
+
 def next_action(result):
     review=result.get('visual_review');status=result.get('status')
     if status in ('incomplete','review_incomplete','error'):
@@ -31,6 +46,15 @@ def local_link(label,path):
     return f'[{label}](<{Path(path).resolve()}>)'
 
 
+def printed(result):
+    """What a run prints: what it made, what to do next and where the report is. report.md has the findings and result.json the whole record."""
+    kept={key:value for key,value in result.items() if key not in ('compliance','changes','template_fill','layout','timings_seconds','brand_assets','source_file','report_files')}
+    if isinstance(kept.get('visual_review'),dict):kept['visual_review']={'status':kept['visual_review'].get('status'),'issues':len(kept['visual_review'].get('issues',[]))}
+    if result.get('compliance'):kept['exceptions']=len(result['compliance'].get('exceptions',[]))
+    if gone:=content_removed(result.get('compliance') or {}):kept['removed']=len(gone)   # words, numbers or pictures: report.md names them
+    return {**kept,'report':result['report_files']['markdown']}
+
+
 def save(result,directory):
     result['brand_assets']=ASSET_VERSION.copy()
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
@@ -42,8 +66,10 @@ def save(result,directory):
     if result.get('url'):lines+=['[Open native file]('+result['url']+')','']
     for key,label in [('preview_file','Open branded preview'),('source_file','Open source export'),('returned_file','Open native export')]:
         if result.get(key):lines+=[local_link(label,result[key]),'']
-    if result.get('local_content_verified'):lines+=['Local business content preservation: verified.','']
-    lines+=['Native content preservation: '+('verified' if result.get('content_verified') else 'not verified' if result.get('file_id') else 'not applicable; no native copy created')+'.',
+    gone=result.get('compliance',{}).get('removed',[])
+    if content_removed(result.get('compliance',{})):lines+=['Local business content preservation: everything was kept except what is listed under "What was removed". Check that list.','']
+    elif result.get('local_content_verified'):lines+=['Local business content preservation: verified.','']
+    lines+=['Native content preservation: '+('the copy matches the branded file' if result.get('content_verified') and gone else 'verified' if result.get('content_verified') else 'not verified' if result.get('file_id') else 'not applicable; no native copy created')+'.',
             'This report separates measurable formatting findings, author decisions, and review reminders. Counts are not a compliance score.','']
     if result.get('elapsed_seconds') is not None:lines += [f"Elapsed: {result['elapsed_seconds']:.2f}s.",'']
     filled=result.get('template_fill')
@@ -58,7 +84,7 @@ def save(result,directory):
         if filled.get('title_scale',1)<1:lines+=[f"The title is long ({len(filled['title'])} characters), so on the cover it is set at {round(filled['title_scale']*100)}% of the template's size to leave room for the subtitle. Check the cover.",'']
         if filled.get('running_head'):lines+=[f"The title is too long for the one-line running head on inside pages, which reads: {filled['running_head']}. The cover has the title in full.",'']
         counts=filled['blocks'];names={'h1':'level-1 headings','h2':'level-2 headings','h3':'level-3 headings','body':'paragraphs','bullet':'bullets','number':'numbered items','table':'tables'}
-        lines+=['Placed, each in the template\'s own style: '+', '.join(f"{counts[k]} {names[k]}" for k in names if counts.get(k))+f"; {filled['pictures']} pictures, {filled['links']} links, {filled['footnotes']} footnotes.",'']
+        lines+=['Placed, each in the template\'s own style: '+', '.join(f"{counts[k]} {names[k]}" for k in names if counts.get(k))+f"; {filled['pictures']} pictures, {filled['links']} links, {filled['footnotes']} footnotes"+(f", {filled['equations']} equations" if filled.get('equations') else '')+'.','']
         if filled.get('code_runs'):lines+=[f"{filled['code_runs']} runs of code were kept in a fixed-width face (Courier New); the template has no code style of its own.",'']
         if filled.get('contents_entries'):lines+=[f"Table of contents: {filled['contents_entries']} entries written without page numbers; Word fills them in when it updates the field.",'']
         placed=result.get('layout')
@@ -80,6 +106,11 @@ def save(result,directory):
         lines+=['## Inspected icon replacements','','| Slide / drawing | Target | Approved icon | Treatment |','| --- | --- | --- | --- |']
         for entry in swaps:lines.append(f"| {entry.get('slide','Document')} | {entry.get('shape_id',entry.get('drawing_id'))} | {entry['icon']} | {entry['style']} |")
         lines+=['','All other business wording and imagery remain protected.','']
+    if gone:
+        lines+=['## What was removed','','Taken for the old template because it repeats across slides, comes from the template, or is a bar along an edge. If one of these is content, put it back.','',
+                '| Slides | What | Text or name |','| --- | --- | --- |']
+        for slides,kind,text in removed_rows(gone):lines.append(f"| {slides} | {kind} | {text.replace('|',' / ').replace(chr(10),' ')} |")
+        lines+=['']
     repairs=result.get('compliance',{}).get('layout_repairs',[])
     if repairs:
         lines+=['## Layout kept intact','','Branding removes shadows, squares corners and moves the title block. These repairs keep what that would otherwise damage; check them on the rendered slides.','',

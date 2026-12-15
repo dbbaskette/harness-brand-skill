@@ -19,6 +19,15 @@ test('rewriting a shortcut SKILL.md again changes nothing', () => {
   assert.equal(shortcutSkill(once, ROOT), once);
 });
 
+test('a shortcut that still sends documents to the section that moved is pointed at document-templates.md', () => {
+  const old = 'Then follow "A document in a brand template" in\n`references/rebranding.md`: report the title.\n';
+  const written = shortcutSkill(old, ROOT);
+  assert.equal(written, 'Then follow `references/document-templates.md`: report the title.\n');
+  assert.equal(shortcutSkill(written, ROOT), written);
+  const workflow = 'Read the shared rebranding workflow through `references/rebranding.md`.\n';
+  assert.equal(shortcutSkill(workflow, ROOT), workflow);
+});
+
 test('a shortcut SKILL.md without the plain command is written unchanged', () => {
   for (const text of ['# Brand\n\nNo launcher here.\n', `${VENV} scripts/brand.py 'X'\n`, '"/opt/bundle/bin/python3" scripts/brand.py X\n', '']) {
     assert.equal(shortcutSkill(text, ROOT), text);

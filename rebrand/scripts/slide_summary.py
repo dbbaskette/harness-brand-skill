@@ -70,7 +70,7 @@ def summarize(source,branded,compliance=None):
             x0,y0,w0,h0=[v*scale for v in was['box']];x1,y1,w1,h1=shape['box']
             if max(abs(x1-x0),abs(y1-y0),abs(w1-w0),abs(h1-h0))>2*12700:moved+=1
         removed=[s for i,s in a.items() if i not in b]
-        added=[s for i,s in b.items() if i not in a and not s['name'].startswith('brand:')]
+        added=[s for i,s in b.items() if i not in a and not s['name'].startswith('brand:') and s['name']!='source-background']
         layout=new.slide_layout.name
         changes.append(f"{roles.get(n,'content')} slide on the “{layout}” layout")
         if fonts:changes.append('text set in '+', '.join(f'{name} ({_count(c,"run")})' for name,c in fonts.most_common(2)))

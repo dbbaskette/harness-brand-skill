@@ -2,10 +2,10 @@
 // (~/Library/Application Support/Harness Brand on a Mac, else ~/.local/share/harness-brand),
 // <shared>/versions/<id>, with <shared>/current pointing at it, as Marketing Studio looks
 // for brand skills; the skills folders of Claude Code, Codex and, when it is set up, ~/.agents
-// link to `current`. A release is checked before anything points at it, so a failed install
-// changes nothing. Once `current` has moved, every other folder in versions/ is removed and any
-// skill link that led into one is moved onto `current`: nothing names a version folder, so an
-// update is always the code that runs.
+// link to `current`. A release is checked, and its rebranding runtime set up, before anything
+// points at it, so a failed install changes nothing. Once `current` has moved, any skill link
+// that led into another folder of versions/ is moved onto `current` and those folders are removed:
+// nothing names a version folder, so an update is always the code that runs.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -43,6 +43,18 @@ export function targets({ home = homedir(), environment = process.env } = {}) {
 const packageOf = (folder) => {
   try { return JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')); } catch { return null; }
 };
+/** Below, at or above zero as release `a` is older than, the same as or newer than `b` (x.y.z). */
+export function compareVersions(a, b) {
+  const [x, y] = [a, b].map((each) => String(each).split('.').map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+/** The version `current` leads to in this home, or null when nothing is installed. */
+export function installedVersion(options = {}) {
+  const version = packageOf(join(sharedRoot(options), 'current'))?.version;
+  return /^\d+\.\d+\.\d+$/.test(String(version)) ? version : null;
+}
+
 /** What a link says, or null when `place` is not a link. */
 export const linkOf = (place) => {
   try { return lstatSync(place).isSymbolicLink() ? readlinkSync(place) : null; } catch { return null; }
@@ -182,19 +194,27 @@ function repointLinks(folders, shared, names) {
 }
 
 /** Install the release in `source`. With `data`, the brands folder is recorded for this home
- *  when none is yet, or when replaceData explicitly selects a different folder. Returns
+ *  when none is yet, or when replaceData explicitly selects a different folder. A release older
+ *  than the installed one is refused unless `replace` is given. `prepare(folder, address)`
+ *  sets the new copy, to be reached at `address`, up before `current` moves: when it throws, the earlier version stays in use, untouched.
+ *  `activate(current)` runs once `current` has moved and before the earlier version is removed:
+ *  when it throws, `current` goes back. Returns
  *  {version, versionId, runtime, steps, repointed, skipped, shortcuts, removedVersions, keptVersions}:
  *  `runtime` is <shared>/current, the address to keep and run from, `versionId` names the folder
  *  behind it, and `shortcuts` are the brand shortcut links, which `rebrand setup` fills in. */
-export function install(source, { replace = false, data, replaceData = false, log = console.log, ...options } = {}) {
+export function install(source, { replace = false, data, replaceData = false, prepare, activate, log = console.log, ...options } = {}) {
   const version = packageOf(source)?.version;
   if (!/^\d+\.\d+\.\d+$/.test(String(version))) throw new Error(`${source} is not a Harness Brand release: its package.json gives no version.`);
   const steps = plan(source, options);
   const refused = steps.filter((step) => step.action === 'refuse');
   if (refused.length && !replace) throw new Error(`${refused.map((step) => step.reason).join(' ')} Nothing was installed; rerun with --replace to replace it.`);
+  const installed = installedVersion(options);
+  if (installed && compareVersions(installed, version) > 0 && !replace) throw new Error(`Harness Brand ${installed} is installed, and this is the older ${version}. Nothing was installed; rerun with --replace to install the older one.`);
   const shared = sharedRoot(options);
   const current = join(shared, 'current');
   const versions = join(shared, 'versions');
+  const earlier = linkOf(current);
+  const inUse = installed ? `Harness Brand ${installed}` : 'the earlier copy';
   // Each install has a folder of its own, so the same version installed again (the usual case
   // when the release is whatever `main` holds) never rewrites a folder that is in use: the only
   // switch is `current` moving, and the folder it left is then removed.
@@ -219,6 +239,12 @@ export function install(source, { replace = false, data, replaceData = false, lo
     rmSync(staging, { recursive: true, force: true });
   }
   try {
+    prepare?.(realpathSync(root), join(realpathSync(shared), 'current'));
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error(`${error.message} Nothing was installed${earlier === null ? '' : `; ${inUse} is still in use as it was`}.`);
+  }
+  try {
     // A relative link, as Harness Slides and Harness Research keep theirs: the shared place can be moved whole.
     pointAt(current, join('versions', versionId));
     if (realpathSync(current) !== realpathSync(root)) throw new Error(`${current} does not lead to ${root}.`);
@@ -238,6 +264,14 @@ export function install(source, { replace = false, data, replaceData = false, lo
   const { repointed, skipped, shortcuts } = repointLinks([...new Set(steps.map((step) => dirname(step.root)))], shared, names);
   for (const path of repointed) log(`${path} now links through ${current}.`);
   for (const each of skipped) log(`${each.path}: ${each.reason}.`);
+  try {
+    activate?.(join(realpathSync(shared), 'current'));
+  } catch (error) {
+    if (earlier === null || !existsSync(resolve(shared, earlier))) throw error;
+    pointAt(current, earlier);
+    rmSync(root, { recursive: true, force: true });
+    throw new Error(`${error.message} Nothing was installed; ${inUse} is in use again.`);
+  }
   let removedVersions = [];
   let keptVersions = [];
   try {

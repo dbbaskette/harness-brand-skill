@@ -7,40 +7,37 @@ hands Harness Slides a brand contract; it never draws slides itself.
 
 The commands below are given in full in the `commands` block of `guidance start`, as
 `node <Harness Brand>/scripts/harness-brand.mjs …`, each naming the brands folder with `--data`.
-`<Harness Brand>` is its installed address (`…/Harness Brand/current`, also given as
-`brand.runtime`), which an update keeps, so the commands stay good for the life of the deck.
+`<Harness Brand>` is its installed address, also given as `brand.runtime`, which an update
+keeps, so the commands stay good for the life of the deck.
 
 ## Across sessions and updates
 
 Keep the `task` that `guidance start` returns, not a path. At the start of a later session
 run `guidance resume --skill slides --project DIR --task ID --brand BRAND`: it returns the
-Harness Slides `runtime` to run from now, with the deck's saved instructions. Harness Slides
-and Harness Brand may both have been updated since the deck was started; the work carries on
-with what is installed. When Harness Slides' version differs from the one the deck started
-on, the result has a one-line `notice`: show it to the person and go on. A contract exported
-earlier still passes `contract check` while its brand pack is unchanged, and look samples
-taken earlier can still be chosen.
+Harness Slides `runtime` to run from now. If the result has a one-line `notice`, show it to
+the person and go on. A contract exported earlier still passes `contract check` while its
+brand pack is unchanged, and look samples taken earlier can still be chosen.
 
 ## The steps of a new deck
 
 0. **Intake.** Settle, once and before drafting, the brand, whether the deck is a talk
    presented live or a handout people read (default live for a presentation, and say so),
    and whether to research first. Put the delivery in the outline's `delivery`.
-1. **Draft.** Write the outline and change it until the person approves what the deck says,
-   reviewed as a whole.
+1. **Draft.** Export the contract with `contract export --medium slides --delivery
+   live|reading`, matching the outline's `delivery`. The draft and the build use it. Write the
+   outline and change it until the person approves what the deck says, reviewed as a
+   whole, with their words in its `approval`.
 2. **Look.** Run `look samples` on the approved outline: it draws one content slide in each
-   of the brand's deck directions. Show the rendered samples and wait for the person's pick,
+   of the brand's deck directions (`--slide ID` picks the slide). Show the rendered samples and wait for the person's pick,
    then record it with `look choose`, in their words. The pick sets the outline's
    `direction`, `house` and `layouts`. Skip this only when the caller supplies an approved
    direction for this deck.
-3. **Build.** Export the contract with `contract export --medium slides --delivery
-   live|reading` and build with Harness Slides, giving every composer the `worker` text from
-   `guidance` unchanged. Compose each slide from its content with the brand's colour and
-   type roles; compile and preview each batch of up to three slides, inspect every changed
-   image and revise before going on.
-4. **Review.** Preview the whole deck, have it reviewed by someone who did not draw it, fix
-   what is found, render it into the native template, then run the brand audit
-   (`presentation`) and the [review](slide-review.md).
+3. **Build.** Build with Harness Slides, giving every composer the `worker` text from
+   `guidance` unchanged. Compile and preview each batch of up to three slides, inspect every
+   changed image and revise before going on.
+4. **Review.** Preview the whole deck, have it critiqued by someone who did not draw it and
+   fix what is found. Run the brand audit (`presentation`) and the [review](slide-review.md)
+   on `deck.pptx` in that preview folder, the file to deliver.
 
 Open with the template's cover, break long decks into sections and close with its closing
 slide, using the direction's `layouts`; never put a cover, section or closing on the
@@ -65,9 +62,8 @@ meaning; never emoji or drawn substitutes.
 
 ## Checkpoints
 
-Draft approval (step 1, with the person's words in the outline's `approval`), the look
-(step 2, chosen from rendered samples) and final acceptance (of the rendered native deck,
-after step 4) are the checkpoints. A studio may host them in its own interface; none is
+Draft approval (step 1), the look (step 2, chosen from rendered samples) and final
+acceptance (of the rendered native deck, after step 4) are the checkpoints. A studio may host them in its own interface; none is
 skipped. A recreation has the one checkpoint its own section names in place of the first
 two. Per-slide design helpers are for an explicit slide-by-slide walkthrough or a studio
 design session only.

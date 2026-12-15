@@ -14,6 +14,8 @@ const EMU_PER_INCH = 914400;
 // and caveat, a chart's source, an edge's label and a state badge.
 const CAPTION = /_(source|caveat|caveat_label|label|state)(_\d+)?$/;
 const CHROME = new Set(['ftr', 'hdr', 'dt', 'sldNum']);
+// The tiny credit Harness Slides adds to every slide it builds (its pptx_mark.py names it so) is not the slide's text.
+const MARK = 'Harness Slides mark';
 const THEME_FONTS = /^\+(mj|mn)-(lt|ea|cs)$/;
 const VISUAL = new Set(['pic', 'graphicFrame', 'cxnSp']);
 
@@ -98,7 +100,7 @@ export function auditDeck(file, chosen) {
       }
       if (kind !== 'sp' && kind !== 'graphicFrame') continue;
       // Footers, dates and slide numbers are the template's furniture, not the slide's words.
-      if (CHROME.has(attr(descendants(shape, 'ph')[0], 'type'))) continue;
+      if (name === MARK || CHROME.has(attr(descendants(shape, 'ph')[0], 'type'))) continue;
       const text = textOf(shape);
       if (!text || !text.text.trim()) continue;
       stats.textObjects += 1;

@@ -13,6 +13,12 @@ FILL={'subtitle':'And its subtitle','headings':['First part','Second part','Thir
 
 
 class Locate(unittest.TestCase):
+    def test_a_heading_is_a_whole_line_after_the_heading_before_it(self):
+        pages=['Title\nWe start with the Costs and then Risks in a dry summer.\nGoals\nWords','Running head\nCosts\nWords about risks','Running head\n3. Risks in a dry\nsummer\nWords']
+        found=P.locate(pages,{'headings':['Goals','Costs','Risks in a dry summer'],'captions':[]},{'sidebars':[{'page_of':'Costs'},{'page_of':'Risks in a dry summer'}]})
+        self.assertEqual(found['headings'],{'Goals':1,'Costs':2,'Risks in a dry summer':3});self.assertEqual(found['sidebars_sharing_a_page'],[])
+        self.assertIsNone(P.locate(['Title\nThe Costs are low.\nGoals'],{'headings':['Goals','Costs'],'captions':[]},{})['headings']['Costs'])
+
     def test_pages_headings_sidebars_and_the_figure_are_placed(self):
         found=P.locate(PAGES,FILL,LAYOUT)
         self.assertEqual(found['pages'],3)

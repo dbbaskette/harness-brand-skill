@@ -76,9 +76,22 @@ test('guidance answers the probe, starts with the brand block and refuses an unk
   assert.ok(started.brand.review.endsWith('references/slide-review.md'));
   assert.equal(started.brand.checkpoints.length, 4);
   assert.match(started.brand.worker, /^# Example Co slides: worker guidance/);
-  assert.equal(started.brand.deckDirection.default, 'example-clear');
+  assert.equal(started.brand.deckDirection, undefined, 'the contract export writes the directions; printing them here too is a repeat');
+  assert.match(started.brand.commands.look, /look samples .*look choose/);
+  assert.doesNotMatch(started.brand.commands.audit, /--json/, 'the short audit is enough to act on');
   assert.match(run(env, 'guidance', 'resume', '--skill', 'slides', '--project', project, '--task', 'task-2').stderr, /Saved guidance changed/);
   assert.match(run(env, 'guidance', 'start', '--skill', 'slides', '--project', project, '--brand', 'nosuch').stderr, /Unknown brand: nosuch/);
+});
+
+test('the exported directions send the look step to look samples, not to slides built by hand', () => {
+  const { brands } = makeBrands();
+  const output = join(mkdtempSync(join(tmpdir(), 'hb-export-')), 'contract');
+  assert.equal(run({ HARNESS_BRAND_DATA: brands }, 'contract', 'export', '--medium', 'slides', '--brand', 'example', '--output', output).status, 0);
+  for (const text of [readFileSync(join(output, 'DESIGN.md'), 'utf8'), JSON.parse(readFileSync(join(output, 'deck-direction.json'), 'utf8')).look]) {
+    assert.match(text, /`look samples`/);
+    assert.match(text, /`look choose`/);
+    assert.doesNotMatch(text, /build one representative/);
+  }
 });
 
 test('look refusals name what was wrong and what to give instead', () => {
@@ -153,6 +166,15 @@ test('table cells are audited, footers are not, and Harness Slides caption lines
   assert.deepEqual(report.warnings.map((each) => [each.ruleId, each.shapeId]), [['SMALL_TEXT', '4']]);
   assert.equal(report.slides[0].words, 8, 'the table\'s words count, the footer\'s do not');
   assert.equal(run({ HARNESS_BRAND_DATA: brands }, 'presentation', '--brand', 'example', '--file', file, '--exceptions', 'x.json').status, 2);
+});
+
+test('the tiny mark Harness Slides adds to every slide is not audited', () => {
+  const { brands } = makeBrands();
+  const file = deck([{ layout: 'Title Only ', shapes: [shape(2, 'title', 'Fine'), shape(9, 'Harness Slides mark', 'HS', { size: 600 })] },
+    { layout: 'Title Only ', shapes: [shape(2, 'title', 'Fine'), shape(9, 'small_note', 'HS', { size: 600 })] }]);
+  const report = JSON.parse(run({ HARNESS_BRAND_DATA: brands }, 'presentation', '--brand', 'example', '--file', file, '--json').stdout);
+  assert.deepEqual(report.warnings.map((each) => [each.ruleId, each.slide, each.shapeId]), [['SMALL_TEXT', 2, '9']]);
+  assert.deepEqual(report.slides.map((each) => [each.words, each.minFontPt]), [[1, 24], [2, 6]], 'nor counted');
 });
 
 test('a look is shown on the first slide that can be drawn: the candidates, best first', async () => {

@@ -123,6 +123,43 @@ def titled(p,title,subtitle=None,size=28):
     return slide
 
 
+def picture(width=1280,height=720,colour='#3366cc',circle='white'):
+    """A PNG with a circle in the middle, as a file object."""
+    from PIL import Image,ImageDraw
+    image=Image.new('RGB',(width,height),colour)
+    if circle:ImageDraw.Draw(image).ellipse((width//4,height//4,3*width//4,3*height//4),fill=circle)
+    data=io.BytesIO();image.save(data,'PNG');data.seek(0);return data
+
+
+def background(slide,file):
+    """Set a picture as the slide's own background."""
+    a,r='http://schemas.openxmlformats.org/drawingml/2006/main','http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    _,ident=slide.part.get_or_add_image_part(file)
+    slide._element.find('{*}cSld').insert(0,etree.fromstring(f'<p:bg xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="{a}" xmlns:r="{r}"><p:bgPr><a:blipFill><a:blip r:embed="{ident}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>'))
+
+
+def placeholder(shape,kind,idx):
+    """Turn a text box into a placeholder of this kind (a footer, a date, a subtitle)."""
+    etree.SubElement(shape._element.find('.//{*}nvPr'),'{http://schemas.openxmlformats.org/presentationml/2006/main}ph',type=kind,idx=str(idx))
+    return shape
+
+
+def blank(p):
+    """A slide with nothing on it and nothing tagged as its title."""
+    slide=p.slides.add_slide(layout(p,'Blank'))
+    for shape in list(slide.placeholders):shape._element.getparent().remove(shape._element)
+    return slide
+
+
+def table(slide,rows,where,fills=None,header=True):
+    grid=slide.shapes.add_table(len(rows),len(rows[0]),*(Pt(v) for v in where)).table;grid.first_row=header
+    for r,row in enumerate(rows):
+        for c,words in enumerate(row):
+            grid.cell(r,c).text=words
+            if (r,c) in (fills or {}):grid.cell(r,c).fill.solid();grid.cell(r,c).fill.fore_color.rgb=RGBColor.from_string(fills[r,c])
+    return grid
+
+
 def rebrand(p,upload=False):
     """Run the formatter. With `upload`, also the repairs made for Google's import."""
     install()

@@ -36,6 +36,11 @@ Template-specific parameters live in `runtime.template_contract`. Optional
 its name. The current focused worker supports light profiles; authoring may support
 additional variants. Unsupported profiles must not silently fall back to another brand.
 
+Keep the shortcut's `SKILL.md` short. Its description should say what it is for (an
+existing Google file, or a document for a template) and that a new deck starts with
+`harness-brand`. For a document, send the reader to `references/document-templates.md`
+alone; name a `references/brand/` file only when the profile has it.
+
 Optional shortcuts require sealed `references/entry.json` and `references/SKILL.md`
 manifest entries. The installer generates its own launcher and points the shortcut
 at the shared worker. The skills folders link to a shortcut through Harness Brand's

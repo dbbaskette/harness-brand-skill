@@ -1,6 +1,6 @@
 """Content-preserving visual rules and explicit exceptions against the complete brand book."""
 from __future__ import annotations
-import copy, math, re, json, hashlib
+import copy, io, math, re, json, hashlib, unicodedata
 from collections import Counter
 from pathlib import Path
 from lxml import etree
@@ -12,12 +12,15 @@ import identity_engine as E
 
 ROOT=Path(__file__).resolve().parents[1]
 from brand_config import BRAND,PROFILE,RULES
+from table_meaning import meaning
 LAYOUT=RULES['layouts']
 # Code samples keep a code font. A brand's profile can name another with `code_font`, or set it to
 # null to have code in the brand's own font.
 CODE_FONT=RULES.get('code_font','Courier New')
 CODE_FACE=re.compile(r'\bmono\b|monospace|mono$|consolas|courier|menlo|monaco|inconsolata|\bcode\b|lucida console|andale|cascadia|\bhack\b',re.I)
 STANDARD_STEPS=(20,18,16)  # tried in turn for a header line that is too long
+PT=12700
+BACKGROUND='source-background'  # a slide's own background picture, kept as a picture behind its content
 
 
 def brand_face(current):
@@ -37,7 +40,9 @@ def shape_with(tree,ident):
     return next((e for e in tree if sid(e)==ident),None) if ident is not None else None
 
 
-def heading(slide):
+def heading(slide,low=False):
+    """The slide's title, or None when nothing safely is one. `low` allows a title in the middle of
+    the slide, where covers and closing slides have it."""
     candidates=[e for e in slide.shapes._spTree if e.tag==E.P+'sp' and E.text_of(e).strip() and not E.shape_name(e).startswith(E.CHROME_PREFIX) and E.ph_type(e) not in E.FOOTER_PH]
     if not candidates:return None
     top=lambda e:(E.xfrm_box(e) or (0,10**12,0,0))[1]
@@ -46,12 +51,20 @@ def heading(slide):
     candidates=[e for e in candidates if len(E.text_of(e).split())<=24]
     if not candidates:return None
     # Nothing is tagged as the title: it is the largest text in the row along the top, not
-    # whatever is highest (a step badge in the corner often is).
+    # whatever is highest (a step badge in the corner often is). A wrong guess moves and resizes
+    # words that were never a title, so anything doubtful leaves the slide without one: text that
+    # starts below the top quarter, caption-size text, and one of several equals (column heads,
+    # a row of figures) or a line under another that could be the title itself.
     height=slide.part.package.main_document_part.presentation.slide_height
+    size=lambda e:type_size(e)*540*PT/height
     first=min(top(e) for e in candidates)
     row=[e for e in candidates if top(e)<=first+.12*height]
     worded=[e for e in row if not re.fullmatch(NUMERIC,E.text_of(e).strip())]
-    return min(worded or row,key=lambda e:(-type_size(e),top(e)))
+    found=min(worded or row,key=lambda e:(-type_size(e),top(e)))
+    if top(found)>.25*height and not low or size(found)<16:return None
+    above=lambda e:(b:=E.xfrm_box(e)) and b[1]+b[3]<=top(found)+4*PT and size(e)>=16
+    if any(e is not found and (abs(size(e)-size(found))<1 or above(e)) for e in worded):return None
+    return found
 
 
 NUMERIC=r'[\d\s.,%+$×x:/−–-]+'
@@ -112,13 +125,16 @@ def roles_for(prs):
         structured=any(True for _ in tree.iter(E.P+'graphicFrame')) or any(
             E.text_of(e).strip() for e in tree if e.tag==E.P+'grpSp')
         simple=0<len(texts)<=2 and compact and words<=32
+        # A cover or a last slide often adds a presenter, a date or an address to its two lines.
+        few=0<len(texts)<=4 and compact and words<=32
         cover_layout=(lt=='title' or any(E.ph_type(e)=='ctrTitle' for e in texts)
                       or bool(re.search(r'^(title\s*\d|title slide|cover|title\s*-)',lname)))
         cover=cover_layout and not content_layout and not re.search(r'only|content|column',lname)
-        cover=cover and simple and not body and not structured
-        text=' '.join(E.text_of(e) for e in texts).strip().lower()
+        cover=cover and few and not body and not structured
         ending=r'(thank you[!.]?|questions[?]?|q\s*&\s*a)'
-        closing=simple and not visuals and n==len(prs.slides) and bool(re.fullmatch(ending,text))
+        head=heading(slide,low=True)
+        said=[' '.join(E.text_of(e) for e in texts)]+([E.text_of(head)] if head is not None else [])
+        closing=few and not visuals and n==len(prs.slides) and any(re.fullmatch(ending,w.strip().lower()) for w in said)
         if not texts and not visuals and re.search(r'closing|thank|\bend\b',lname):
             # The words are drawn on the source layout and the slide itself is empty.
             drawn=' '.join(E.text_of(e) for e in authored_layout_text(slide)).strip().lower()
@@ -192,16 +208,126 @@ def tag_titles(prs,roles,title_ids,stats):
 def hidden_text(prs):
     """[{shape ids}] per slide: text whose centre lies under a filled shape drawn above it."""
     from round_trip import theme_scheme
-    result=[]
-    for slide in prs.slides:
-        flat=E.flat_shapes(slide.shapes._spTree);scheme=theme_scheme(slide);hidden=set()
-        for k,(el,b) in enumerate(flat):
-            if el.tag!=E.P+'sp' or not b or not E.text_of(el).strip() or E.shape_name(el).startswith(E.CHROME_PREFIX):continue
-            x,y=b[0]+b[2]/2,b[1]+b[3]/2
-            if any(q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3] and not E.shape_name(e).startswith(E.CHROME_PREFIX)
-                   and E.fill_of(e,scheme)[0]=='color' for e,q in flat[k+1:]):hidden.add(sid(el))
-        result.append(hidden)
-    return result
+    return [covered_words(slide.shapes._spTree,theme_scheme(slide)) for slide in prs.slides]
+
+
+def covered_words(tree,scheme):
+    flat=E.flat_shapes(tree);hidden=set()
+    for k,(el,b) in enumerate(flat):
+        if el.tag!=E.P+'sp' or not b or not E.text_of(el).strip() or E.shape_name(el).startswith(E.CHROME_PREFIX):continue
+        x,y=b[0]+b[2]/2,b[1]+b[3]/2
+        if any(q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3] and not E.shape_name(e).startswith(E.CHROME_PREFIX)
+               and E.fill_of(e,scheme)[0]=='color' for e,q in flat[k+1:]):hidden.add(sid(el))
+    return hidden
+
+
+def keep_background_pictures(prs,old_art=lambda slide,digest,box:False):
+    """A picture set as one slide's background is often its content (a diagram, a photo under the
+    words), and the brand's ground replaces backgrounds. Make it a full-slide picture behind the
+    rest. A picture that `old_art` knows as the old template's stays a background and is replaced.
+    Returns ({slide: shape id}, [slides whose background picture goes])."""
+    made={};replaced=[]
+    for n,slide in enumerate(prs.slides,1):
+        c_sld=slide._element.find(E.P+'cSld');bg=c_sld.find(E.P+'bg')
+        fill=bg.find(E.P+'bgPr/'+E.A+'blipFill') if bg is not None else None
+        blip=fill.find(E.A+'blip') if fill is not None else None
+        if blip is None or blip.get(E.R+'embed') not in slide.part.rels:continue
+        if old_art(n,picture_digest(slide.part,blip),(0,0,prs.slide_width,prs.slide_height)):replaced.append(n);continue
+        tree=slide.shapes._spTree;ident=max(int(e.get('id')) for e in tree.iter(E.P+'cNvPr'))+1
+        pic=etree.Element(E.P+'pic');nv=etree.SubElement(pic,E.P+'nvPicPr')
+        etree.SubElement(nv,E.P+'cNvPr',id=str(ident),name=BACKGROUND);etree.SubElement(nv,E.P+'cNvPicPr');etree.SubElement(nv,E.P+'nvPr')
+        held=etree.SubElement(pic,E.P+'blipFill')
+        for child in fill:held.append(copy.deepcopy(child))
+        if held.find(E.A+'stretch') is None and held.find(E.A+'tile') is None:etree.SubElement(etree.SubElement(held,E.A+'stretch'),E.A+'fillRect')
+        sp=etree.SubElement(pic,E.P+'spPr');xf=etree.SubElement(sp,E.A+'xfrm')
+        etree.SubElement(xf,E.A+'off',x='0',y='0');etree.SubElement(xf,E.A+'ext',cx=str(prs.slide_width),cy=str(prs.slide_height))
+        etree.SubElement(etree.SubElement(sp,E.A+'prstGeom',prst='rect'),E.A+'avLst')
+        tree.insert(2,pic);c_sld.remove(bg);made[n]=str(ident)
+    return made,replaced
+
+
+def picture_digest(part,blip):
+    """What identifies an embedded picture: the hash of its file, or None."""
+    rel=part.rels.get(blip.get(E.R+'embed')) if blip is not None else None
+    return hashlib.sha256(rel.target_part.blob).hexdigest() if rel is not None and not rel.is_external else None
+
+
+def picture_places(prs):
+    """(hashes of every picture the masters and layouts use, {hash: [(slide, box)]} of the pictures
+    each slide shows itself, its background included)."""
+    template=set();shown={}
+    for master in prs.slide_masters:
+        for page in (master,*master.slide_layouts):
+            template|={hashlib.sha256(rel.target_part.blob).hexdigest() for rel in page.part.rels.values() if rel.reltype==RT.IMAGE and not rel.is_external}
+    for n,slide in enumerate(prs.slides,1):
+        c_sld=slide._element.find(E.P+'cSld')
+        found=[(el,E.xfrm_box(el)) for el in slide.shapes._spTree]
+        if (bg:=c_sld.find(E.P+'bg')) is not None:found.append((bg,(0,0,prs.slide_width,prs.slide_height)))
+        for el,b in found:
+            blip=own_picture(el) if b else None
+            if blip is not None and (digest:=picture_digest(slide.part,blip)):shown.setdefault(digest,[]).append((n,b))
+    return template,shown
+
+
+def own_picture(el):
+    """The picture a picture, a picture-filled shape or a background draws, or None."""
+    return next((x for where in (E.P+'blipFill/',E.P+'spPr/'+E.A+'blipFill/',E.P+'bgPr/'+E.A+'blipFill/') if (x:=el.find(where+E.A+'blip')) is not None),None)
+
+
+def is_ground(el,width,height):
+    """A picture that covers the whole slide (from a 4:3 deck, its full height in the middle): the
+    content stands on it and is fitted without it."""
+    b=E.xfrm_box(el) if own_picture(el) is not None else None
+    return bool(b) and (E.shape_name(el)==BACKGROUND or abs(2*b[0]+b[2]-width)<=.05*width and b[1]<=.025*height and b[2]>=.7*width and b[3]>=.95*height)
+
+
+def picture_under(flat,k,scheme):
+    """The picture that the centre of flat[k] stands on, with its box, or None."""
+    b=flat[k][1]
+    if not b:return None
+    x,y=b[0]+b[2]/2,b[1]+b[3]/2
+    for el,q in reversed(flat[:k]):
+        if q and q[0]<=x<=q[0]+q[2] and q[1]<=y<=q[1]+q[3]:
+            if el.tag==E.P+'pic' and not E.shape_name(el).startswith(E.CHROME_PREFIX):return el,q
+            if E.fill_of(el,scheme)[0]!='none':return None
+    return None
+
+
+def picture_tones(slide,pic,box,area):
+    """(dark, light) luminance of the picture under `area`, the middle half of its pixels, or None
+    when the file cannot be read (a metafile, for example)."""
+    from PIL import Image
+    blip=pic.find(E.P+'blipFill/'+E.A+'blip');crop=pic.find(E.P+'blipFill/'+E.A+'srcRect')
+    try:
+        with Image.open(io.BytesIO(slide.part.rels[blip.get(E.R+'embed')].target_part.blob)) as image:
+            image=image.convert('RGBA');ground=Image.new('RGBA',image.size,'white');ground.alpha_composite(image);image=ground.convert('RGB')
+    except (AttributeError,KeyError,OSError,ValueError):return None
+    cut=[int(crop.get(k,'0'))/100000 if crop is not None else 0 for k in 'ltrb'];w,h=image.size
+    across=lambda v:(cut[0]+(v-box[0])/box[2]*(1-cut[0]-cut[2]))*w
+    down=lambda v:(cut[1]+(v-box[1])/box[3]*(1-cut[1]-cut[3]))*h
+    x0,y0=max(0,min(w-1,across(area[0]))),max(0,min(h-1,down(area[1])))
+    x1,y1=max(x0+1,min(w,across(area[0]+area[2]))),max(y0+1,min(h,down(area[1]+area[3])))
+    small=image.crop(tuple(round(v) for v in (x0,y0,x1,y1))).resize((24,24))
+    tones=sorted(E.luminance('%02x%02x%02x'%small.getpixel((i,j))) for i in range(24) for j in range(24))
+    return tones[len(tones)//4],tones[3*len(tones)//4]
+
+
+def ink_on_picture(slide,el,box,ground,source,title=False):
+    """(colour, contrast) for words standing on a picture, or None to leave them as they are: the
+    colour they have if it reads there, else the one they had in the source, else white or ink.
+    A title takes its source colour first. Unmeasurable pictures keep the source's colour."""
+    pic,q=ground;now={f[0].get('val','') if f[0].tag==E.A+'srgbClr' else '' for rp in E.run_props(el) if (f:=rp.find(E.A+'solidFill')) is not None and len(f)}
+    area=(wrapped_box(el) if el.getparent() is slide.shapes._spTree else None) or box
+    tones=picture_tones(slide,pic,q,area) if q[2]>0 and q[3]>0 else None
+    if tones is None:return (source,None) if source else None
+    def reads(colour):
+        ink=E.luminance(colour);return min((max(ink,t)+.05)/(min(ink,t)+.05) for t in tones)
+    need=3 if type_size(el)>=18 else 4.5;current=min((reads(c or '000000') for c in now),default=reads('000000'))
+    if title and source and reads(source)>=need:return source,reads(source)
+    if current>=need:return None
+    if source and reads(source)>=need:return source,reads(source)
+    best=max((c for c in (source,'ffffff',BRAND['roles']['ink'].lstrip('#')) if c),key=reads)
+    return best,reads(best)
 
 
 def preserve_layout_text(prs,roles):
@@ -419,9 +545,9 @@ def attach_template(prs,roles,stats):
     for part in list(prs.part.package.iter_parts()):
         name=str(part.partname);parent,base=name.rsplit('/',1)
         part.partname=PackURI(parent+'/source_'+base)
-    sx=target.slide_width/prs.slide_width;sy=target.slide_height/prs.slide_height
-    text_scale=min(sx,sy)
-    if abs(text_scale-1)<.001:text_scale=1
+    # One scale both ways, centred: a circle stays a circle and a photo keeps its proportions
+    # when the source is 4:3, and everything keeps its place relative to the rest.
+    scale,left,top=canvas_fit(prs,target)
     for n,slide in enumerate(old_slides,1):
         tree=slide.shapes._spTree
         for shape in slide.shapes:
@@ -429,21 +555,15 @@ def attach_template(prs,roles,stats):
                 set_shape_geometry(shape)
         # Preserve explicit source geometry, scale once to the approved 13.33 x 7.5 canvas.
         for el in tree.iter():
-            if el.tag in (E.A+'off',E.A+'chOff'):
-                for key,scale in [('x',sx),('y',sy)]:
-                    if el.get(key) is not None:el.set(key,str(round(int(el.get(key))*scale)))
-            elif el.tag in (E.A+'ext',E.A+'chExt'):
-                for key,scale in [('cx',sx),('cy',sy)]:
-                    if el.get(key) is not None:el.set(key,str(round(int(el.get(key))*scale)))
-            elif el.tag in (E.A+'rPr',E.A+'defRPr',E.A+'endParaRPr') and el.get('sz'):
-                el.set('sz',str(round(int(el.get('sz'))*text_scale)))
-            elif el.tag in (E.A+'spcPts',E.A+'buSzPts') and el.get('val'):
-                el.set('val',str(round(int(el.get('val'))*text_scale)))
-            elif el.tag in (E.A+'bodyPr',E.A+'pPr',E.A+'tcPr'):
-                for key in ('lIns','rIns','marL','marR','indent','marT','marB','tIns','bIns'):
-                    if el.get(key) is not None:el.set(key,str(round(int(el.get(key))*text_scale)))
-            elif el.tag==E.A+'gridCol':el.set('w',str(round(int(el.get('w'))*sx)))
-            elif el.tag==E.A+'tr':el.set('h',str(round(int(el.get('h'))*sy)))
+            keys=(('x','y') if el.tag in (E.A+'off',E.A+'chOff') else ('cx','cy') if el.tag in (E.A+'ext',E.A+'chExt')
+                  else ('sz',) if el.tag in (E.A+'rPr',E.A+'defRPr',E.A+'endParaRPr') else ('val',) if el.tag in (E.A+'spcPts',E.A+'buSzPts')
+                  else ('lIns','rIns','marL','marR','indent','marT','marB','tIns','bIns') if el.tag in (E.A+'bodyPr',E.A+'pPr',E.A+'tcPr')
+                  else ('w',) if el.tag==E.A+'gridCol' else ('h',) if el.tag==E.A+'tr' else ())
+            for key in keys:
+                if el.get(key):el.set(key,str(round(int(el.get(key))*scale)))
+        for el in tree:
+            off=next((x for where in (E.P+'spPr/'+E.A+'xfrm/',E.P+'grpSpPr/'+E.A+'xfrm/',E.P+'xfrm/') if (x:=el.find(where+E.A+'off')) is not None),None)
+            if off is not None:off.set('x',str(int(off.get('x'))+left));off.set('y',str(int(off.get('y'))+top))
         # The actual template owns logo/background/footer. Keep only the dynamic slide number.
         for el in list(tree):
             if E.shape_name(el).startswith(E.CHROME_PREFIX) and E.shape_name(el)!='brand:slide-number':tree.remove(el)
@@ -483,6 +603,13 @@ def attach_template(prs,roles,stats):
     return target
 
 
+def canvas_fit(source,target):
+    """(scale, left, top) that puts a source slide on the target canvas, in the target's EMU."""
+    scale=min(target.slide_width/source.slide_width,target.slide_height/source.slide_height)
+    if abs(scale-1)<.001:scale=1
+    return scale,round((target.slide_width-source.slide_width*scale)/2),round((target.slide_height-source.slide_height*scale)/2)
+
+
 def set_shape_geometry(shape):
     b=(shape.left,shape.top,shape.width,shape.height)
     sp=shape._element.find(E.P+'spPr')
@@ -515,14 +642,36 @@ def style_text(el,size=None,color=None,bold=None):
             if etree.QName(af).localname in ('normAutofit','spAutoFit'):bp.remove(af)
 
 
+def split_wide(text):
+    """(the text without its Chinese, Japanese and Korean characters, how many there were). Those are
+    one em wide and come from another font: the brand's has no glyph to measure."""
+    narrow=''.join(c for c in text if unicodedata.east_asian_width(c) not in 'WF')
+    return narrow,len(text)-len(narrow)
+
+
 def text_width(text,size):
     # Conservative font width measurement for deciding whether a title can stay one line.
+    text,wide=split_wide(text)
     try:
         from PIL import ImageFont
         font=ImageFont.truetype(str(Path('/System/Library/Fonts/Supplemental')/RULES.get('font_files',{}).get('regular',BRAND['font']+'.ttf')),round(size*4))
-        return font.getlength(text)/4
+        return font.getlength(text)/4+wide*size
     except OSError:
-        return sum(.28 if c in ' il.,:;!|' else .83 if c in 'MW@' else .54 for c in text)*size
+        return (sum(.28 if c in ' il.,:;!|' else .83 if c in 'MW@' else .54 for c in text)+wide)*size
+
+
+def wrapped_box(el):
+    """Where the words of a heading are, all its lines: its box is often too short for them."""
+    b=shape_box(el);body=el.find(E.P+'txBody/'+E.A+'bodyPr')
+    if not b:return None
+    inset=lambda key,default:int(body.get(key,default)) if body is not None else int(default)
+    size=type_size(el);left,right,top,bottom=inset('lIns','91440'),inset('rIns','91440'),inset('tIns','45720'),inset('bIns','45720')
+    room=max(1,(b[2]-left-right)/PT)
+    widths=[text_width(line,size) for p in el.iter(E.A+'p') if E.text_of(p).strip() for line in ''.join('\n' if x.tag==E.A+'br' else x.text or '' for x in p.iter(E.A+'t',E.A+'br')).split('\n')]
+    high=sum(max(1,math.ceil(w*1.02/room)) for w in widths)*size*1.2*PT
+    anchor=body.get('anchor','t') if body is not None else 't'
+    y=b[1]+top if anchor=='t' else b[1]+b[3]-bottom-high if anchor=='b' else b[1]+(b[3]-high)/2
+    return b[0]+left,y,min(b[2]-left-right,max(widths,default=0)*PT),high
 
 
 def is_obstacle(el):
@@ -560,7 +709,49 @@ def deck_subtitle_size(prs,roles,subtitle_ids):
     return next((v for v in STANDARD_STEPS if v<size),size)
 
 
-def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
+def table_marks(table,scheme):
+    """Read before any restyling: (is the first row a header, {cells whose fill means something})."""
+    rows=[row.findall(E.A+'tc') for row in table.findall(E.A+'tr')]
+    def fill(cell):
+        props=cell.find(E.A+'tcPr');found=next((c for c in props if etree.QName(c).localname in E.FILL_TAGS),None) if props is not None else None
+        if found is None or found.tag==E.A+'noFill':return None
+        colour=E.resolve_color(found[0],scheme)[0] if found.tag==E.A+'solidFill' and len(found) else None
+        colour=(colour or etree.tostring(found).decode()).lstrip('#').lower()
+        return None if colour=='ffffff' else colour
+    def bold(row):
+        props=[p for cell in row for p in E.run_props(cell)]
+        return bool(props) and all(p.get('b')=='1' for p in props)
+    stated=table.find(E.A+'tblPr').get('firstRow') if table.find(E.A+'tblPr') is not None else None
+    header,kept=meaning([[fill(c) for c in row] for row in rows],[bold(row) for row in rows[:2]],None if stated is None else stated in ('1','true'),lambda f:E.chroma(f)>=25)
+    return header,{rows[i][j] for i,j in kept}
+
+
+def ink_on(cell,scheme=None):
+    """Make the words of a cell that kept its own fill readable on it."""
+    fill=cell.find(E.A+'tcPr/'+E.A+'solidFill');ground=E.resolve_color(fill[0],scheme or {})[0] if fill is not None and len(fill) else 'ffffff'
+    for rp in E.run_props(cell):
+        colour=rp.find(E.A+'solidFill');now=E.resolve_color(colour[0],scheme or {})[0] if colour is not None and len(colour) else None
+        if ground and (now is None or E.contrast(now,ground)<4.5):
+            for old in rp.findall(E.A+'solidFill'):rp.remove(old)
+            rp.insert(0,E.solid(max(('#ffffff',BRAND['roles']['ink']),key=lambda c:E.contrast(c,ground))))
+
+
+def stack_cover_lines(tree,lines,top,box,colour):
+    """Presenter, date or address: under the title block in the source's order, left edges together."""
+    for el in lines:
+        high=max(1,math.ceil(text_width(E.text_of(el).strip(),type_size(el))*PT*1.02/box[2]))*type_size(el)*1.2*PT
+        set_box(el,(box[0],top,box[2],high));style_text(el,color=colour)
+        for pp in el.iter(E.A+'pPr'):
+            pp.set('algn','l')
+            for key in ('marL','indent'):pp.set(key,'0')
+        body=el.find(E.P+'txBody/'+E.A+'bodyPr')
+        if body is not None:
+            body.set('anchor','t')
+            for key in ('lIns','rIns','tIns','bIns'):body.set(key,'0')
+        top+=high+6*PT
+
+
+def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None,marks=None):
     """Apply safe role styles; retain dense or semantic constructions and report them later."""
     deck_size=deck_subtitle_size(prs,roles,subtitle_ids)
     overlap=lambda a,b:a[0]<b[0]+b[2] and b[0]<a[0]+a[2] and a[1]<b[1]+b[3] and b[1]<a[1]+a[3]
@@ -647,7 +838,7 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
                 if role=='section' and subtitle is None and RULES.get('section_title_height'):target=(*target[:3],RULES['section_title_height'])
                 size=RULES['display_size'];color=RULES['title_colors'][role]
             old=shape_box(head)
-            obstacles=[shape_box(e) for e in tree if e is not head and e is not subtitle and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
+            obstacles=[shape_box(e) for e in tree if e is not head and e is not subtitle and not is_ground(e,prs.slide_width,prs.slide_height) and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
             box=tuple(v*12700 for v in target)
             sizes=[size]
             if role=='content' and old:
@@ -656,8 +847,11 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
                 obstacles=[b for b in obstacles if b and not overlap(words,b)]
                 # A title too long for the brand size takes the brand's place at its own size.
                 if RULES['title_size']>was>=.6*RULES['title_size']:sizes.append(was)
-            safe=role in ('section','closing') or not any(b and overlap(box,b) for b in obstacles)
-            if role=='content' and (not safe or text_width(title,size)>target[2]):
+            # Words on a full-slide picture were placed to suit it: moved, they could land on its
+            # subject or on a tone they cannot be read against.
+            on_picture=any(is_ground(e,prs.slide_width,prs.slide_height) and not E.shape_name(e).startswith('brand:') for e in tree)
+            safe=not on_picture and (role in ('section','closing') or not any(b and overlap(box,b) for b in obstacles))
+            if role=='content' and not on_picture and (not safe or text_width(title,size)>target[2]):
                 options=[(s,free_header_box(box,obstacles,title,s)) for s in sizes]
                 options=[(s,b) for s,b in options if b]
                 # Same left edge as every other title first, even at the smaller size.
@@ -687,19 +881,33 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
                 fits=old and text_width(title,size)<=old[2]/12700 and old[3]/12700>=size*1.15
                 style_text(head,size if fits else None,color,bold=False)
                 stats['titles_preserved_to_avoid_collision']+=1
+        # Further lines of a cover or a last slide follow the title block to the template's place.
+        lines=[];block=tuple(v*PT for v in (RULES['subtitle_boxes'].get('cover') or RULES['title_boxes']['cover'])) if role=='cover' else tuple(v*PT for v in RULES['title_boxes'][role]) if role=='closing' else None
+        if block and head is not None and (hb:=shape_box(head)) and abs(hb[0]-RULES['title_boxes'][role][0]*PT)<=PT:
+            lines=[e for e in tree if e.tag==E.P+'sp' and e is not head and (e is not subtitle or role=='closing') and E.text_of(e).strip() and not E.shape_name(e).startswith('brand:')
+                   and not E.LEGAL.search(E.text_of(e)) and (b:=shape_box(e)) and b[1]+b[3]<=RULES['content_bottom']*PT]
+            lines.sort(key=lambda e:shape_box(e)[1])
+            if role=='cover' and subtitle is None:block=tuple(v*PT for v in RULES['title_boxes']['cover'])
+            below=block[1]+block[3]+6*PT
+            need=sum(max(1,math.ceil(text_width(E.text_of(e).strip(),type_size(e))*PT*1.02/block[2]))*type_size(e)*1.2*PT+6*PT for e in lines)
+            if below+need>RULES['content_bottom']*PT:lines=[]
+        if subtitle is not None and head is not None and not sidebar and on_picture:subtitle=None
         if subtitle is not None and role=='cover' and head is not None and (hb:=shape_box(head)) and abs(hb[0]-RULES['title_boxes']['cover'][0]*12700)>12700:
             style_text(subtitle,RULES.get('display_subtitle_size',RULES['subtitle_size']),'#000000',False);subtitle=None
         if subtitle is not None and role in ('cover','content'):
             subtitle_size=RULES.get('display_subtitle_size',RULES['subtitle_size']) if role=='cover' else RULES['subtitle_size']
             b=RULES['subtitle_boxes'][role]
             box=tuple(v*12700 for v in b)
-            others=[shape_box(e) for e in tree if e is not head and e is not subtitle and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
+            others=[shape_box(e) for e in tree if e is not head and e is not subtitle and e not in lines and not is_ground(e,prs.slide_width,prs.slide_height) and not E.shape_name(e).startswith('brand:') and is_obstacle(e)]
             if role=='content' and (words:=words_box(subtitle)):others=[b for b in others if b and not overlap(words,b)]
             # A subtitle is one line. Too long for the brand size, it steps down through
             # STANDARD_STEPS instead of wrapping onto the content below.
             wanted=subtitle_size=deck_size if role=='content' else subtitle_size;steps=[wanted]
             if role=='content':steps+=[v for v in STANDARD_STEPS if v<wanted]
             rows=[box]+([tuple(v*12700 for v in (36,72,prs.slide_width/12700-72,22))] if role=='content' else [])
+            # A title kept on two lines reaches below the brand's one-line slot, over the subtitle's.
+            if role=='content' and head is not None and (said:=wrapped_box(head)) and said[3]>1.5*type_size(head)*1.2*PT:
+                rows=[row for row in rows if said[1]+said[3]<=row[1]+2*PT or said[1]>=row[1]+row[3]]
             found=((s,a) for s in steps for row in rows if (a:=free_header_box(row,others,E.text_of(subtitle),s)))
             subtitle_size,available=next(found,(wanted,box if role=='cover' and not any(b and overlap(box,b) for b in others) else None))
             if available is not None and subtitle_size<RULES['subtitle_size'] and role=='content':stats['subtitles_stepped_down']+=1
@@ -710,6 +918,7 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
                 if bp is not None:
                     bp.set('anchor','t')
                     for k in ('lIns','rIns','tIns','bIns'):bp.set(k,'0')
+        if lines:stack_cover_lines(tree,lines,below,block,RULES['title_colors'][role]);stats['cover_lines_stacked']+=len(lines)
         for label in (head,subtitle):
             if label is not None:
                 for spacing in label.iter(E.A+'spcPts'):
@@ -730,11 +939,15 @@ def visual_rules(prs,roles,title_ids,stats,subtitle_ids=None,shadowless=None):
             columns=[e.get('w') for e in table.findall(E.A+'tblGrid/'+E.A+'gridCol')]
             continuation=box is not None and any(e is not frame and b and abs(b[0]-box[0])<2*12700 and abs(b[2]-box[2])<2*12700 and abs(b[1]+b[3]-box[1])<2*12700 and [c.get('w') for c in e.findall('.//'+E.A+'tblGrid/'+E.A+'gridCol')]==columns for e,b in tables)
             rows=table.findall(E.A+'tr')
+            titled,kept=(marks or {}).get(table) or table_marks(table,{})
+            for cell in kept:style_text(cell);ink_on(cell);stats['table_cells_kept']+=1
+            if sum(len(row.findall(E.A+'tc')) for row in rows)<=1:continue
             for i,row in enumerate(rows):
                 total=bool(re.match(r'^\s*(total|grand total)\b',E.text_of(row),re.I))
-                header=i==0 and not continuation
+                header=i==0 and titled and not continuation
                 fill=RULES['table_total'] if total else BRAND['table']['header_fill' if header else 'band1' if i%2 else 'band2']
                 for cell in row.findall(E.A+'tc'):
+                    if cell in kept:continue
                     props=cell.find(E.A+'tcPr')
                     if props is None:props=etree.SubElement(cell,E.A+'tcPr')
                     E.set_fill(props,fill,before=('headers','extLst'))
@@ -771,13 +984,13 @@ def fit_single_line(el,stats):
     if available<=0:return
     measured=0
     for run in paras[0].findall(E.A+'r'):
-        rp=run.find(E.A+'rPr');latin=rp.find(E.A+'latin') if rp is not None else None
+        rp=run.find(E.A+'rPr');latin=rp.find(E.A+'latin') if rp is not None else None;words,wide=split_wide(run.findtext(E.A+'t') or '')
         if latin is not None and E.SYMBOL.search(latin.get('typeface','')):return
         bold=rp is not None and rp.get('b')=='1'
         path=Path('/System/Library/Fonts/Supplemental')/RULES.get('font_files',{}).get('bold' if bold else 'regular',BRAND['font']+(' Bold.ttf' if bold else '.ttf'))
         try:font=ImageFont.truetype(str(path),round(size*4))
         except OSError:return  # No guessed fitting when actual font metrics are unavailable.
-        measured+=font.getlength(run.findtext(E.A+'t') or '')/4
+        measured+=font.getlength(words)/4+wide*size
     if available<measured*1.015<=available/.9:
         scale=available/(measured*1.015)
         for rp in el.iter(E.A+'rPr',E.A+'defRPr',E.A+'endParaRPr'):
@@ -822,9 +1035,12 @@ def nudge_ornament(tree,ornament,title_id,kept,content,width,stats):
     stats['header_artwork_inside_margin']+=1
 
 
-def fit_content(prs,roles,title_ids,stats,keep=None):
+def fit_content(prs,roles,title_ids,stats,keep=None,subtitle_ids=None):
     """`keep` is {slide: {shape ids}} of header text already placed (a restacked subtitle) that
-    must stay with the title, outside the fitted content group."""
+    must stay with the title, outside the fitted content group. So does the slide's own subtitle
+    while it is in the header. Returns the slides left as they were because fitting hid words."""
+    from round_trip import theme_scheme
+    undone=[]
     for n,slide in enumerate(prs.slides,1):
         if roles.get(n)!='content':continue
         tree=slide.shapes._spTree
@@ -838,8 +1054,9 @@ def fit_content(prs,roles,title_ids,stats,keep=None):
             stats['sidebar_geometry_preserved']+=1;continue
         content=[e for e in tree if e.tag in (E.P+'sp',E.P+'pic',E.P+'grpSp',E.P+'graphicFrame',E.P+'cxnSp')
                  and sid(e)!=title_ids.get(n) and not E.shape_name(e).startswith('brand:')
-                 and sid(e) not in (keep or {}).get(n,())
-                 and not ((b:=shape_box(e)) and e.tag==E.P+'sp' and 72<=b[1]/12700<=80 and b[3]<=30*12700)]
+                 and sid(e) not in (keep or {}).get(n,()) and not is_ground(e,prs.slide_width,prs.slide_height)
+                 and not (sid(e)==(subtitle_ids or {}).get(n) and (b:=shape_box(e)) and b[1]<=80*PT)]
+        scheme=theme_scheme(slide);hidden=covered_words(tree,scheme);before=[copy.deepcopy(e) for e in tree]
         ornament=header_ornament(content,prs.slide_width)
         content=[e for e in content if e not in ornament]
         nudge_ornament(tree,ornament,title_ids.get(n),(keep or {}).get(n,()),content,prs.slide_width,stats)
@@ -867,7 +1084,12 @@ def fit_content(prs,roles,title_ids,stats,keep=None):
         for el in content:
             if scale<1:scale_text_metrics(el,scale)
             group.append(el)
-        tree.insert(2,group);stats['content_groups_fit_to_margins']+=1
+        tree.insert(next((i for i,e in enumerate(tree) if i>=2 and not is_ground(e,prs.slide_width,prs.slide_height)),len(tree)),group)
+        if covered_words(tree,scheme)-hidden:
+            # The fitted group goes to the back; here that would bury words, so the slide stays as it was.
+            for e in list(tree):tree.remove(e)
+            tree.extend(before);stats['content_fit_requires_review']+=1;undone.append(n);continue
+        stats['content_groups_fit_to_margins']+=1
         # The image panel moved with the body; keep its overlaid title inside it.
         head=shape_with(tree,title_ids.get(n))
         hb=shape_box(head) if head is not None else None
@@ -877,6 +1099,7 @@ def fit_content(prs,roles,title_ids,stats,keep=None):
                     if hb[0]<b[0]+12*12700:
                         set_box(head,(b[0]+12*12700,hb[1],min(hb[2],b[2]-24*12700),hb[3]));stats['photo_titles_inset']+=1
                     break
+    return undone
 
 
 def audit(prs,roles,title_ids,stats,subtitle_ids=None,statements=None):
@@ -921,7 +1144,7 @@ def audit(prs,roles,title_ids,stats,subtitle_ids=None,statements=None):
             text=E.text_of(el).strip()
             if el.tag==E.P+'pic':image_slides.append(n)
             b=shape_box(el) if el.getparent() is tree else b
-            if b and role=='content' and (text or el.tag in (E.P+'pic',E.P+'graphicFrame')):
+            if b and role=='content' and not is_ground(el,prs.slide_width,prs.slide_height) and (text or el.tag in (E.P+'pic',E.P+'graphicFrame')):
                 if b[0]<(RULES['margin']-1)*12700 or b[0]+b[2]>prs.slide_width-(RULES['margin']-1)*12700 or b[1]+b[3]>RULES['content_bottom']*12700:
                     issue(n,'content_bounds','Some original content exceeds the prescribed margins/footer boundary.')
             g=el.find(E.P+'spPr/'+E.A+'prstGeom')
