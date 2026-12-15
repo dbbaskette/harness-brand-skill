@@ -101,11 +101,12 @@ def preflight(choice=None):
     """Fail before exporting a private document when local review tools are missing."""
     import importlib.util
     from render import SOFFICE,PDFTOPPM
+    from tool_path import NEED_POPPLER
     name=select(choice);missing=[]
     if not shutil.which(REVIEWERS[name]['cli']):missing.append(REVIEWERS[name]['label']+' CLI')
     if not SOFFICE:missing.append('LibreOffice')
-    if not PDFTOPPM and importlib.util.find_spec('fitz') is None:missing.append('pdftoppm or PyMuPDF')
-    if missing:raise ValueError('Visual review needs '+', '.join(missing)+'. No Google file was exported or created.')
+    if not PDFTOPPM and importlib.util.find_spec('fitz') is None:missing.append('pdftoppm (Poppler)')
+    if missing:raise ValueError('Visual review needs '+', '.join(missing)+'. No Google file was exported or created.'+(' '+NEED_POPPLER if 'pdftoppm (Poppler)' in missing else ''))
     if name=='codex':codex_options()
     return name
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.1
+
+Branding finds Poppler and gcloud on a Mac that has them only in the Harness Slides bundle.
+
+- The brand shortcuts start the rebranding runtime's own Python (since 1.5.2), so nothing put
+  the bundle's tools on PATH: `--review` stopped with "Visual review needs pdftoppm or
+  PyMuPDF", and a run without it could not start `gcloud`. The worker now adds the bundle's
+  `bin` at the end of PATH itself, after any tools of your own.
+- A missing tool names the way to get it. Nothing suggests adding PyMuPDF to the private
+  Python environment, which an update would remove.
+- A white paper's layout report gives the page each section is on, not the table of contents'
+  page, so sidebars on different pages are no longer reported as overlapping.
+- `doctor` and `pack previews` also find the bundle's `pdftoppm` and `pdfinfo`.
+
 ## 1.6.0
 
 Less to read per task, clearer errors and a smaller install.

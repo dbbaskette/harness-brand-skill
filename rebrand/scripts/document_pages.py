@@ -28,10 +28,21 @@ def page_texts(docx,pdf=None):
     return pages[:-1] if pages and not pages[-1].strip() else pages
 
 
+def contents_end(flat,fill):
+    """How many leading pages the table of contents takes up to its last entry: it names every heading, in order, before the sections."""
+    left=[squeeze(h) for h in fill.get('headings') or []]
+    if not left or (fill.get('contents_entries') or 0)<len(left):return 0
+    for n,text in enumerate(flat,1):
+        while left and left[0] in text:left.pop(0)
+        if not left:return n
+    return 0
+
+
 def locate(pages,fill,layout):
     """fill: {'subtitle','headings','captions'} from the source; layout: the layout that was applied."""
     flat=[squeeze(p) for p in pages]
-    page_of=lambda words:next((n for n,text in enumerate(flat,1) if squeeze(words) and squeeze(words) in text),None)
+    start=contents_end(flat,fill)
+    page_of=lambda words:next((n for n,text in enumerate(flat,1) if n>start and squeeze(words) and squeeze(words) in text),None)
     # A sidebar is fixed to the page of the paragraph it is anchored to, which follows its heading. Its own
     # words are no guide: in a narrow column they wrap, and the page's text interleaves them with the main column.
     bars=[{'page_of':bar.get('page_of') or None,'page':page_of(bar['page_of']) if bar.get('page_of') else (1 if pages else None)} for bar in layout.get('sidebars') or []]

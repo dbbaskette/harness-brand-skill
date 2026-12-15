@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlparse, urlencode, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+import tool_path  # the Harness Slides bundle's gcloud and Poppler, at the end of PATH
+
 
 FORMATS = {
     'application/vnd.google-apps.presentation': ('slides', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
@@ -53,7 +55,10 @@ class Drive:
         args = ['gcloud', 'auth', 'print-access-token', '--quiet']
         if account:
             args += ['--account', account]
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        except FileNotFoundError:
+            raise BrandError('gcloud is not installed. The Harness Slides macOS zip includes it: run its install.sh (again, if it is already installed), or install the Google Cloud CLI.') from None
         self.token = proc.stdout.strip()
         if proc.returncode or len(self.token.split()) != 1:
             raise BrandError('gcloud authentication failed. Run gcloud auth login --enable-gdrive-access --force.')
