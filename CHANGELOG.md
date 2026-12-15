@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.2
+
+Rebranded decks keep what the source showed.
+
+- **Missing badge text.** A step number in a corner badge ("1 Plan") was deleted as an old
+  page number, and its label ended up behind the badge. Both stay, in one piece, and a deck in
+  which formatting hides any text is refused.
+- **Headers.** Every title starts at the template's position, at its own size when too long for
+  the brand size. Subtitles stay on one line at one size per deck instead of wrapping onto the
+  content. Headings are found by size, not height, when a slide has no tagged title, and are
+  native titles in the result.
+- **Text on colour.** White text stays white: its band takes a brand colour that carries it.
+  Button links keep their colour after Google's import. Highlighted code is checked against its
+  highlight, and code keeps a code font: Courier New, or the profile's `code_font` (null for none).
+- Subheads coloured by the source layout keep their colour.
+- "Thank You" drawn on the source layout becomes the brand's closing slide, and a single
+  statement fills its slide.
+- The page number sits where the template draws it. Empty source placeholders are dropped.
+- Tanzu decks with shadowed white cards no longer fail the colour audit.
+
 ## 1.6.1
 
 Branding finds Poppler and gcloud on a Mac that has them only in the Harness Slides bundle.

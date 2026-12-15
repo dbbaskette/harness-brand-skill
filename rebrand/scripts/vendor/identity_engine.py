@@ -170,6 +170,14 @@ def set_fill(parent, hex_, before=()):
     parent.append(sf)
     return sf
 
+def highlight_of(rpr, scheme):
+    """Colour of a run's own highlight, which is what its text is read against, or None."""
+    h = rpr.find(f"{A}highlight")
+    if h is None or not len(h):
+        return None
+    colour, alpha = resolve_color(h[0], scheme)
+    return colour if alpha >= 0.5 else None
+
 def solid(hex_):
     sf = etree.Element(f"{A}solidFill")
     etree.SubElement(sf, f"{A}srgbClr", val=hex_.lstrip("#").upper())
@@ -1396,11 +1404,13 @@ class Restyler:
                     self._fix_runs(tb, bg, title=False, slide=i)
 
     def _fix_runs(self, body, bg, title, slide):
-        dark_bg = luminance(bg) < 0.18
+        ground = bg
         default = self.spec["roles"]["title"] if title else self.spec["roles"]["ink"]
         if self.spec.get("dark"):
             default = self.spec["roles"]["title"] if title else self.spec["roles"]["ink"]
         for rpr in list(run_props(body)):
+            bg = highlight_of(rpr, self.scheme) or ground
+            dark_bg = luminance(bg) < 0.18
             if rpr.find(f"{A}hlinkClick") is not None and rpr.find(f"{A}solidFill") is None:
                 continue  # link in the theme's hlink colour: the brand theme decides it
             sf = rpr.find(f"{A}solidFill")
@@ -1575,9 +1585,10 @@ def check_deck(path, brand, variant, spec, roles=None):
                 rp = r_.find(f"{A}rPr")
                 sz = int(rp.get("sz", "1800")) / 100
                 need = 3.0 if (sz >= 18 or (sz >= 14 and rp.get("b") == "1")) else 4.5
-                cr = contrast(col, bgc)
+                ground = highlight_of(rp, scheme) or bgc
+                cr = contrast(col, ground)
                 if cr < need:
-                    bad.append(f"'{t[:30]}' #{col} on #{bgc.lower()} = {cr:.1f}:1 (needs {need})")
+                    bad.append(f"'{t[:30]}' #{col} on #{ground.lower()} = {cr:.1f}:1 (needs {need})")
         if bad:
             issues.append({"type": "contrast", "detail": bad[:6]})
         for it in issues:

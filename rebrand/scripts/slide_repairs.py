@@ -109,6 +109,16 @@ def _set_line(el,colour,width=9525):
     ln.insert(0,fill);ln.set('w',str(max(width,int(ln.get('w') or 0))))
 
 
+def outline_colour(behind,palette):
+    """A quiet neutral from this brand's own palette that shows on `behind`. Never a fixed grey: a
+    colour the palette lacks fails the brand audit and stops the whole deck."""
+    preferred='gray-200' if E.luminance(behind)>=.18 else 'gray-400'
+    if preferred in palette:return palette[preferred]
+    neutrals=[v for v in palette.values() if E.chroma(v)<12]
+    shown=[v for v in neutrals if E.contrast(v,behind)>=1.25]
+    return min(shown,key=lambda v:E.contrast(v,behind)) if shown else max(neutrals or list(palette.values()),key=lambda v:E.contrast(v,behind))
+
+
 def restore_outlines(prs,roles,shadowless,scheme,spec,stats,log):
     """Brand rules remove shadows. A shape the same colour as its ground then disappears unless
     it has an outline that shows; give those a hairline in the brand's light neutral."""
@@ -125,8 +135,7 @@ def restore_outlines(prs,roles,shadowless,scheme,spec,stats,log):
             if behind is None or E.contrast(fill,behind)>=1.15:continue
             line=line_colour(el,scheme)
             if line and E.contrast(line,behind)>=1.3:continue
-            colour=palette.get('gray-200','#d1d2d7') if E.luminance(behind)>=.18 else palette.get('gray-400','#a4a5af')
-            _set_line(el,colour);stats['outlines_restored']+=1
+            _set_line(el,outline_colour(behind,palette));stats['outlines_restored']+=1
             _note(log,n,el,'outline restored','Its shadow was removed and it matched the background; a hairline outline keeps it visible.')
 
 
