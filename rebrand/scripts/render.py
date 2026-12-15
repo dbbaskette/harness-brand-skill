@@ -14,6 +14,8 @@ venv=Path(__file__).resolve().parents[1]/".venv/bin/python3"
 if venv.exists() and Path(sys.prefix).resolve()!=venv.parent.parent.resolve():
     os.execv(str(venv),[str(venv),__file__,*sys.argv[1:]])
 
+import tool_path  # the Harness Slides bundle's tools, at the end of PATH
+
 def find(cmd, extra=()):
     p = shutil.which(cmd)
     if p:
@@ -72,7 +74,7 @@ def render(deck, out, width=1280, pages=None):
             try:
                 import fitz  # PyMuPDF fallback
             except ImportError:
-                sys.exit("Need pdftoppm (brew install poppler) or PyMuPDF to rasterise slides")
+                sys.exit("Drawing the pages needs pdftoppm (Poppler). " + tool_path.NEED_POPPLER)
             doc = fitz.open(pdf)
             for i, pg in enumerate(doc, 1):
                 if pages and i not in pages:continue

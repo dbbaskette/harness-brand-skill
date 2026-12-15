@@ -5,7 +5,7 @@ import {
   accessSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   unlinkSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readableJson } from '../readable-json.mjs';
@@ -13,7 +13,12 @@ import { readLayouts } from './layouts-file.mjs';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const WAIT = 300_000;   // milliseconds LibreOffice may take for one template
-const PLACES = { soffice: ['/Applications/LibreOffice.app/Contents/MacOS/soffice'] };
+const BUNDLE = join(homedir(), 'Library', 'Application Support', 'Harness Slides Bundle', 'bin');   // the Harness Slides macOS bundle's tools
+const PLACES = {
+  soffice: ['/Applications/LibreOffice.app/Contents/MacOS/soffice'],
+  pdftoppm: [join(BUNDLE, 'pdftoppm')],
+  pdfinfo: [join(BUNDLE, 'pdfinfo')],
+};
 const NAME = /^[a-z0-9][a-z0-9._-]*$/i;   // a variant or layout id that is safe as a file name
 
 const runnable = (place) => {

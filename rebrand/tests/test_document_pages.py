@@ -31,4 +31,15 @@ class Locate(unittest.TestCase):
         self.assertEqual(P.locate(PAGES,{'subtitle':None,'headings':['Missing'],'captions':[]},{})['headings'],{'Missing':None})
 
 
+    def test_a_contents_page_is_not_where_its_headings_are(self):
+        contents='Table of contents\nFirst part\nSecond part\nThird part\nLast part'
+        found=P.locate(['A Clear Title\nAnd its subtitle',contents,*PAGES],{**FILL,'contents_entries':4},LAYOUT)
+        self.assertEqual(found['headings'],{'First part':3,'Second part':4,'Third part':4,'Last part':5})
+        self.assertEqual(found['sidebars'],[{'page_of':None,'page':1},{'page_of':'Second part','page':4}])
+
+    def test_a_contents_list_over_two_pages_is_passed_over(self):
+        found=P.locate(['Title','Contents\nFirst part\nSecond part','Third part\nLast part',*PAGES],{**FILL,'contents_entries':4},{})
+        self.assertEqual(found['headings'],{'First part':4,'Second part':5,'Third part':5,'Last part':6})
+
+
 if __name__=='__main__':unittest.main()
